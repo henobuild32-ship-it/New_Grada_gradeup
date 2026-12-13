@@ -2,7 +2,7 @@
 
 import React from 'react';
 import Image from 'next/image';
-import { useTheme } from 'next-themes';
+import { useTheme } from '@/components/gradeup/theme-provider';
 import { footer, nav, site } from './content';
 import { Icon, type IconName } from './primitives';
 
@@ -84,7 +84,7 @@ export function SiteFooter() {
           <div className="max-w-sm">
             <div className="flex items-center gap-2.5">
               <span className="shrink-0 overflow-hidden rounded-xl bg-[#111820] ring-1 ring-black/10 dark:ring-white/10">
-                <Image src="/logo-gradeup.png" alt="Logo officiel GradeUp" width={56} height={56} className="size-14 object-contain" />
+                <Image src="/logo-gradeup-full.png" alt="Logo officiel GradeUp" width={56} height={56} className="size-14 rounded-lg object-contain" />
               </span>
               <span className="text-[17px] font-semibold tracking-tight text-foreground">{site.fullName}</span>
             </div>

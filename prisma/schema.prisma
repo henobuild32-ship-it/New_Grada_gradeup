@@ -195,6 +195,7 @@ model User {
   submissions                    Submission[]              @relation("SubmissionStudent")
   presence                       UserPresence?
   messageReactions               MessageReaction[]
+  absenceJustificationsForStudent AbsenceJustification[] @relation("JustificationStudent")
   passwordResets                 PasswordReset[]
   teacherDocuments               TeacherDocument[]
   bulletins                      Bulletin[]                @relation("BulletinStudent")
@@ -377,6 +378,9 @@ model Grade {
   schoolYearId   String    @default("")
   comment        String    @default("")
   version        Int       @default(1)
+  // Moyenne saisie manuellement dans le cahier de cotation : elle remplace le
+  // calcul automatique et n'est jamais écrasée par un recalcul.
+  manualOverride Boolean  @default(false)
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
   deletedAt      DateTime?
@@ -522,6 +526,7 @@ model Payment {
   currency      String    @default("USD")
   receiptNumber String?   @unique
   academicYear  String    @default("")
+  idempotencyKey String?
   version       Int       @default(1)
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
@@ -534,6 +539,7 @@ model Payment {
   @@index([studentId, status])
   @@index([schoolId, month])
   @@index([schoolId, receiptNumber])
+  @@unique([schoolId, idempotencyKey])
 }
 
 model Message {
@@ -1453,6 +1459,7 @@ model AbsenceJustification {
   deletedAt     DateTime?
 
   school    School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  student   User   @relation("JustificationStudent", fields: [studentId], references: [id], onDelete: Cascade)
   explainer User   @relation("JustificationExplainer", fields: [explainedById], references: [id], onDelete: Cascade)
   reviewer  User?  @relation("JustificationReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
 

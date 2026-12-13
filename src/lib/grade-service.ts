@@ -155,26 +155,39 @@ export async function upsertCahierMark(params: {
  */
 export async function recomputeStudentPeriodGrade(params: {
   schoolId: string;
+  schoolYearId?: string;
   courseId: string;
   studentId: string;
   period: string;
   teacherId?: string;
   comment?: string;
 }) {
-  const { schoolId, courseId, studentId, period, comment } = params;
+  const { schoolId, schoolYearId, courseId, studentId, period, comment } = params;
 
   const studentMarks = await db.cahierMark.findMany({
     where: {
       studentId,
-      evaluation: { courseId, trimester: period },
+      evaluation: {
+        courseId,
+        trimester: period,
+        ...(schoolYearId ? { schoolYearId } : {}),
+      },
     },
     include: { evaluation: true },
   });
 
   if (studentMarks.length === 0) {
     // Plus aucune cotation pour cette période : retirer la note héritée.
+    // Une moyenne saisie manuellement dans le cahier n'est jamais supprimée.
     await db.grade.deleteMany({
-      where: { schoolId, courseId, studentId, trimester: period },
+      where: {
+        schoolId,
+        courseId,
+        studentId,
+        trimester: period,
+        ...(schoolYearId ? { schoolYearId } : {}),
+        manualOverride: false,
+      },
     });
     return;
   }
@@ -209,8 +222,23 @@ export async function recomputeStudentPeriodGrade(params: {
   const averagePeriodScore = Math.round((totalNormalizedScore / studentMarks.length) * 10) / 10;
 
   const existingGrade = await db.grade.findFirst({
-    where: { schoolId, courseId, studentId, trimester: period },
+    where: {
+      schoolId,
+      courseId,
+      studentId,
+      trimester: period,
+      ...(schoolYearId ? { schoolYearId } : {}),
+    },
   });
+
+  if (existingGrade?.manualOverride) {
+    // Moyenne saisie manuellement dans le cahier : le calcul automatique ne
+    // doit jamais l'écraser. Seul un rétablissement explicite la remplace.
+    syncStudentReport(schoolId, studentId, periodToTrimester(period)).catch((e) =>
+      console.error('[grade-service] syncStudentReport error:', e)
+    );
+    return;
+  }
 
   if (existingGrade) {
     await db.grade.update({
@@ -219,6 +247,7 @@ export async function recomputeStudentPeriodGrade(params: {
         score: averagePeriodScore,
         maxScore: periodMaxScore,
         teacherId,
+        ...(schoolYearId ? { schoolYearId } : {}),
         evaluationDate: studentMarks.reduce((latest, mark) => mark.evaluation.date > latest ? mark.evaluation.date : latest, studentMarks[0].evaluation.date),
         ...(comment !== undefined && { comment }),
       },
@@ -232,6 +261,7 @@ export async function recomputeStudentPeriodGrade(params: {
         teacherId,
         score: averagePeriodScore,
         maxScore: periodMaxScore,
+        schoolYearId: schoolYearId ?? '',
         trimester: period,
         evaluationDate: studentMarks.reduce((latest, mark) => mark.evaluation.date > latest ? mark.evaluation.date : latest, studentMarks[0].evaluation.date),
         comment: comment ?? `Moyenne automatique - ${period}`,

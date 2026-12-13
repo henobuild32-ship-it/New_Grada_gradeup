@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { getLocalDB, type EntityName } from './db';
 import type { LocalRecord } from './types';
 import { readLocal, refreshRemote, mutateLocalFirst, type MutationOptions } from './repository';
+import { useAppStore } from '../store';
 
 /**
  * Hooks React pour la couche offline (local-first).
@@ -44,6 +45,7 @@ export function useEntityListState<T extends LocalRecord = LocalRecord>(
   options: UseEntityOptions = {}
 ): UseEntityListState<T> {
   const { remoteUrl, extract, filter, skipRefresh } = options;
+  const userId = useAppStore((state) => state.user?.id);
   const extractRef = useRef(extract);
   extractRef.current = extract;
   const [refreshing, setRefreshing] = useState(false);
@@ -55,7 +57,7 @@ export function useEntityListState<T extends LocalRecord = LocalRecord>(
       if (!schoolId) return [] as T[];
       return readLocal<T>(entity, schoolId, filter as ((r: T) => boolean) | undefined);
     },
-    [entity, schoolId, filter],
+    [entity, schoolId, userId, filter],
   ) as T[] | undefined;
 
   // Stale-while-revalidate : rafraîchir en arrière-plan une fois au mount.
@@ -74,13 +76,13 @@ export function useEntityListState<T extends LocalRecord = LocalRecord>(
     } finally {
       setRefreshing(false);
     }
-  }, [entity, schoolId, remoteUrl, skipRefresh]);
+  }, [entity, schoolId, userId, remoteUrl, skipRefresh]);
 
   const lastRefreshKey = useRef<string | null>(null);
   const data = rows ?? [];
   useEffect(() => {
     if (!schoolId || !remoteUrl || skipRefresh) return;
-    const key = `${entity}:${schoolId}:${remoteUrl}`;
+    const key = `${entity}:${schoolId}:${userId}:${remoteUrl}`;
     const handleOnline = () => { void refresh(); };
     const handleOffline = () => {
       if (data.length === 0) {
@@ -104,7 +106,7 @@ export function useEntityListState<T extends LocalRecord = LocalRecord>(
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
-  }, [data.length, entity, refresh, remoteUrl, schoolId, skipRefresh]);
+  }, [data.length, entity, refresh, remoteUrl, schoolId, skipRefresh, userId]);
 
   return {
     data,
@@ -136,12 +138,13 @@ export function useEntityMutation<T extends LocalRecord = LocalRecord>(
   options: MutationOptions
 ) {
   const { schoolId, role, endpoint, method, onlineOnly } = options;
+  const userId = useAppStore((state) => state.user?.id);
   const mutate = useCallback(
     async (
       operation: 'create' | 'update' | 'delete',
       record: Partial<T> & { id?: string; schoolId: string }
-    ) => mutateLocalFirst<T>(entity, operation, record, { schoolId, role, endpoint, method, onlineOnly }),
-    [entity, schoolId, role, endpoint, method, onlineOnly]
+    ) => mutateLocalFirst<T>(entity, operation, record, { schoolId, role, userId, endpoint, method, onlineOnly }),
+    [entity, schoolId, role, userId, endpoint, method, onlineOnly]
   );
   return { mutate };
 }
@@ -150,10 +153,15 @@ export function useEntityMutation<T extends LocalRecord = LocalRecord>(
  * Compteur live d'actions en attente dans l'outbox.
  */
 export function useOutboxCount(): { pending: number; error: number; conflict: number; total: number } {
+  const user = useAppStore((state) => state.user);
   const counts = useLiveQuery(
     async () => {
       const db = getLocalDB();
-      const all = await db.outbox.toArray();
+      const all = (await db.outbox.toArray()).filter((action) => user && (
+        action.userId
+          ? action.userId === user.id && action.schoolId === user.schoolId
+          : action.schoolId === user.schoolId && action.role === user.role
+      ));
       return {
         pending: all.filter((a) => a.status === 'pending' || a.status === 'inflight').length,
         error: all.filter((a) => a.status === 'error').length,
@@ -161,7 +169,7 @@ export function useOutboxCount(): { pending: number; error: number; conflict: nu
         total: all.length,
       };
     },
-    [],
+    [user?.id, user?.schoolId, user?.role],
     { pending: 0, error: 0, conflict: 0, total: 0 }
   ) as { pending: number; error: number; conflict: number; total: number };
   return counts ?? { pending: 0, error: 0, conflict: 0, total: 0 };
@@ -169,12 +177,18 @@ export function useOutboxCount(): { pending: number; error: number; conflict: nu
 
 /** Liste live des actions de l'outbox (pour le centre de synchronisation). */
 export function useOutboxList() {
+  const user = useAppStore((state) => state.user);
   const actions = useLiveQuery(
     async () => {
       const db = getLocalDB();
-      return db.outbox.orderBy('createdAt').reverse().limit(100).toArray();
+      const all = await db.outbox.orderBy('createdAt').reverse().toArray();
+      return all.filter((action) => user && (
+        action.userId
+          ? action.userId === user.id && action.schoolId === user.schoolId
+          : action.schoolId === user.schoolId && action.role === user.role
+      )).slice(0, 100);
     },
-    [],
+    [user?.id, user?.schoolId, user?.role],
     []
   );
   return actions ?? [];

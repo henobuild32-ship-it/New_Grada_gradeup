@@ -3,7 +3,7 @@
 import React from 'react';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { profiles } from './content';
-import { BrandButton, Container, Icon, Reveal, Section, SectionHeading } from './primitives';
+import { Container, Icon, Reveal, Section, SectionHeading } from './primitives';
 import {
   CahierScreen,
   CashierScreen,
@@ -36,7 +36,7 @@ const SCREENS = {
   grades: { title: 'Notes de l’élève', render: () => <GradesScreen /> },
 } as const;
 
-export function ProfilesTabs({ onRegister }: { onRegister: () => void }) {
+export function ProfilesTabs() {
   return (
     <Section id={profiles.id} aria-labelledby="profils-title">
       <Container>
@@ -75,12 +75,6 @@ export function ProfilesTabs({ onRegister }: { onRegister: () => void }) {
                         ))}
                       </ol>
 
-                      <div className="mt-6">
-                        <BrandButton size="md" onClick={onRegister}>
-                          {tab.cta}
-                          <Icon name="ArrowRight" className="size-4" />
-                        </BrandButton>
-                      </div>
                     </div>
 
                     <div className="flex justify-center lg:justify-end">

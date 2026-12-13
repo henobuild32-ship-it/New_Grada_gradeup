@@ -2,13 +2,13 @@ import type { MetadataRoute } from 'next';
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    id: '/',
+    id: '/app',
     name: 'GradeUp – Plateforme Scolaire',
     short_name: 'GradeUp',
     description:
       'Application de gestion scolaire intelligente : notes, présences, bulletins et paiements — disponible hors ligne.',
     lang: 'fr',
-    start_url: '/',
+    start_url: '/app',
     scope: '/',
     display: 'standalone',
     display_override: ['standalone', 'minimal-ui'],
@@ -40,13 +40,13 @@ export default function manifest(): MetadataRoute.Manifest {
       {
         name: 'Mes notes',
         short_name: 'Notes',
-        url: '/?page=student-grades',
+        url: '/app?page=student-grades',
         icons: [{ src: '/icon-192x192.png', sizes: '192x192', type: 'image/png' }],
       },
       {
         name: 'Centre de synchronisation',
         short_name: 'Sync',
-        url: '/?page=sync-center',
+        url: '/app?page=sync-center',
         icons: [{ src: '/icon-192x192.png', sizes: '192x192', type: 'image/png' }],
       },
     ],

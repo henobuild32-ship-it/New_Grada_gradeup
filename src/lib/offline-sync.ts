@@ -31,18 +31,39 @@ function inferEntity(url: string): { entity: string; recordId: string } {
 }
 
 /** Résout le rôle + schoolId depuis le store zustand persisté (best effort). */
-function resolveAuth(): { schoolId: string; role: string } {
+function resolveAuth(): { schoolId: string; role: string; userId?: string } {
   try {
     const raw = localStorage.getItem('gradeup-storage');
     if (raw) {
-      const parsed = JSON.parse(raw) as { state?: { user?: { schoolId?: string; role?: string } } };
+      const parsed = JSON.parse(raw) as { state?: { user?: { id?: string; schoolId?: string; role?: string } } };
       const u = parsed.state?.user;
-      if (u?.schoolId) return { schoolId: u.schoolId, role: u.role ?? 'STUDENT' };
+      if (u?.schoolId) return { schoolId: u.schoolId, role: u.role ?? 'STUDENT', userId: u.id };
     }
   } catch {
     /* ignore */
   }
   return { schoolId: '', role: 'STUDENT' };
+}
+
+function scopedCacheKey(key: string) {
+  const identity = resolveAuth();
+  return identity.userId && identity.schoolId
+    ? `user:${identity.schoolId}:${identity.userId}:${key}`
+    : `anonymous:${key}`;
+}
+
+let legacyApiCachePurge: Promise<void> | null = null;
+function purgeLegacyApiCache() {
+  if (!legacyApiCachePurge) {
+    const db = getLocalDB();
+    legacyApiCachePurge = db.syncMeta
+      .toCollection()
+      .filter((item) => item.key.startsWith('cache:/api/') || /^cache:https?:\/\/[^/]+\/api\//i.test(item.key))
+      .delete()
+      .then(() => undefined)
+      .catch(() => undefined);
+  }
+  return legacyApiCachePurge;
 }
 
 /**
@@ -65,7 +86,7 @@ export async function queueOrFetch(input: RequestInfo | URL, init: RequestInit):
     if (method === 'GET') return null;
     const url = typeof input === 'string' ? input : input.toString();
     const { entity, recordId } = inferEntity(url);
-    const { schoolId, role } = resolveAuth();
+    const { schoolId, role, userId } = resolveAuth();
     let payload: Record<string, unknown> = {};
     if (typeof init.body === 'string') {
       try {
@@ -83,6 +104,7 @@ export async function queueOrFetch(input: RequestInfo | URL, init: RequestInit):
       method: method as 'POST' | 'PUT' | 'DELETE',
       schoolId,
       role,
+      userId,
     });
     return null;
   }
@@ -97,7 +119,7 @@ export async function flushOfflineQueue(): Promise<{ synced: number; pending: nu
 /** Enfile une requête offline brute (API historique, gardée pour compat). */
 export async function enqueueOfflineRequest(request: Omit<OfflineRequest, 'id' | 'createdAt'>): Promise<void> {
   const { entity, recordId } = inferEntity(request.url);
-  const { schoolId, role } = resolveAuth();
+  const { schoolId, role, userId } = resolveAuth();
   let payload: Record<string, unknown> = {};
   if (request.body) {
     try {
@@ -115,31 +137,49 @@ export async function enqueueOfflineRequest(request: Omit<OfflineRequest, 'id' |
     method: (request.method || 'POST') as 'POST' | 'PUT' | 'DELETE',
     schoolId,
     role,
+    userId,
   });
 }
 
 // --- Cache JSON par URL (lecture seule) : conservé tel quel via syncMeta ---
 export async function cacheJson(key: string, value: unknown): Promise<void> {
   if (typeof indexedDB === 'undefined') return;
-  const db = getLocalDB();
-  await db.syncMeta.put({ key: `cache:${key}`, value: { value, cachedAt: Date.now() } });
+  try {
+    const db = getLocalDB();
+    await purgeLegacyApiCache();
+    await db.syncMeta.put({ key: `cache:${scopedCacheKey(key)}`, value: { value, cachedAt: Date.now() } });
+  } catch {
+    // L'application reste utilisable même si le navigateur refuse IndexedDB.
+  }
 }
 
 export async function readCachedJson<T>(key: string): Promise<T | null> {
   if (typeof indexedDB === 'undefined') return null;
-  const db = getLocalDB();
-  const meta = await db.syncMeta.get(`cache:${key}`);
-  return (meta?.value as { value: T } | undefined)?.value ?? null;
+  try {
+    const db = getLocalDB();
+    await purgeLegacyApiCache();
+    const meta = await db.syncMeta.get(`cache:${scopedCacheKey(key)}`);
+    return (meta?.value as { value: T } | undefined)?.value ?? null;
+  } catch {
+    return null;
+  }
 }
 
 export async function fetchJsonWithCache<T>(url: string, fallback: T): Promise<T> {
+  let response: Response;
   try {
-    const response = await fetch(url, { credentials: 'include' });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    response = await fetch(url, { credentials: 'include', cache: 'no-store' });
+  } catch {
+    return (await readCachedJson<T>(url)) ?? fallback;
+  }
+  // Une réponse d'autorisation ou d'erreur ne doit jamais être remplacée par
+  // une ancienne copie privée de l'écran.
+  if (!response.ok) return fallback;
+  try {
     const data = (await response.json()) as T;
     await cacheJson(url, data);
     return data;
   } catch {
-    return (await readCachedJson<T>(url)) ?? fallback;
+    return fallback;
   }
 }

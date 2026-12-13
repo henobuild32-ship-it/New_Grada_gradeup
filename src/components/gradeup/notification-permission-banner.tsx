@@ -11,61 +11,89 @@ export default function NotificationPermissionBanner() {
   const { user } = useAppStore();
   const [showBanner, setShowBanner] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [pushError, setPushError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!user || typeof window === 'undefined') return;
 
-    if ('Notification' in window && 'serviceWorker' in navigator) {
-      // Always ask if permission is default (not yet decided)
-      // If denied, show banner to inform user they can re-enable
-      // If granted, register push and stop asking
-      if (Notification.permission === 'default') {
-        setShowBanner(true);
-      } else if (Notification.permission === 'granted') {
-        registerPushNotifications(user.id).catch(() => {});
-      } else if (Notification.permission === 'denied') {
-        // Show banner to inform user notifications are blocked
-        setShowBanner(true);
-      }
+    if (!('Notification' in window) || !('serviceWorker' in navigator)) {
+      setShowBanner(false);
+      return;
     }
-  }, [user]);
+
+    // L'autorisation navigateur est persistante : une permission déjà accordée
+    // ne doit jamais faire réapparaître la demande d'activation à la navigation.
+    if (Notification.permission === 'granted' || Notification.permission === 'denied') {
+      setShowBanner(false);
+      return;
+    }
+
+    let dismissed = false;
+    try {
+      dismissed = sessionStorage.getItem(`gradeup-notifications-dismissed:${user.id}`) === '1';
+    } catch {
+      // Le stockage privé peut être bloqué : le bouton reste utilisable.
+    }
+    setShowBanner(!dismissed);
+  }, [user?.id]);
 
   const handleEnable = async () => {
-    if (!user) return;
+    if (!user || loading) return;
     setLoading(true);
     try {
-      if ('Notification' in window) {
-        // If previously denied, we can't request again via JS — user must change in browser settings
-        if (Notification.permission === 'denied') {
-          toast.error('Notifications bloquées par le navigateur', {
-            description: 'Activez-les dans les paramètres de votre navigateur, puis rechargez la page.',
-          });
-          setShowBanner(false);
-          return;
-        }
-        const permission = await Notification.requestPermission();
-        if (permission === 'granted') {
-          setShowBanner(false);
-          toast.success('🔔 Notifications activées !', {
-            description: 'Vous recevrez les alertes de cours, devoirs et messages en temps réel.',
-          });
-          registerPushNotifications(user.id).catch(() => {});
-        } else if (permission === 'denied') {
-          toast.error('Notifications bloquées par le navigateur', {
-            description: 'Activez-les dans les paramètres de votre navigateur.',
-          });
-          setShowBanner(false);
-        }
+      if (!('Notification' in window)) {
+        toast.error('Notifications indisponibles', { description: 'Ce navigateur ne prend pas en charge les notifications.' });
+        return;
       }
-    } catch (err) {
-      console.error('[NotificationPermission] Error:', err);
+      if (Notification.permission === 'denied') {
+        toast.error('Notifications bloquées par le navigateur', {
+          description: 'Autorisez GradeUp dans les paramètres du navigateur, puis réessayez.',
+        });
+        setShowBanner(false);
+        return;
+      }
+
+      const permission = Notification.permission === 'granted'
+        ? 'granted'
+        : await Notification.requestPermission();
+      if (permission !== 'granted') {
+        if (permission === 'denied') setShowBanner(false);
+        toast.info('Autorisation non accordée', { description: 'Vous pourrez réessayer depuis les paramètres du navigateur.' });
+        return;
+      }
+
+      const result = await registerPushNotifications(user.id);
+      if (result.ok) {
+        setShowBanner(false);
+        setPushError(null);
+        try {
+          sessionStorage.removeItem(`gradeup-notifications-dismissed:${user.id}`);
+        } catch {
+          // La permission navigateur reste la source de vérité.
+        }
+        toast.success('Notifications activées', {
+          description: 'Cet appareil recevra les alertes GradeUp.',
+        });
+      } else {
+        setShowBanner(true);
+        setPushError(result.message);
+        toast.error('Activation incomplète', { description: result.message });
+      }
+    } catch {
+      toast.error('Activation impossible', { description: 'Vérifiez la connexion et réessayez.' });
     } finally {
       setLoading(false);
     }
   };
 
   const handleDismiss = () => {
-    // Don't persist dismissal — show again on next visit if not authorized
+    if (user) {
+      try {
+        sessionStorage.setItem(`gradeup-notifications-dismissed:${user.id}`, '1');
+      } catch {
+        // Le masquage reste effectif jusqu'au prochain montage.
+      }
+    }
     setShowBanner(false);
   };
 
@@ -89,7 +117,7 @@ export default function NotificationPermissionBanner() {
             <p className="text-xs text-blue-100 mt-0.5 leading-relaxed">
               {isDenied
                 ? 'Les notifications sont bloquées. Activez-les dans les paramètres de votre navigateur pour recevoir les alertes.'
-                : 'Ne manquez plus les nouveaux cours, devoirs, notes, absences et messages importants.'}
+                : pushError || 'Ne manquez plus les nouveaux cours, devoirs, notes, absences et messages importants.'}
             </p>
           </div>
         </div>
@@ -111,7 +139,7 @@ export default function NotificationPermissionBanner() {
               className="bg-white text-blue-700 hover:bg-blue-50 font-bold text-xs shadow-md"
             >
               <ShieldCheck className="w-4 h-4 mr-1.5 text-blue-600" />
-              {loading ? '...' : 'Activer maintenant'}
+              {loading ? 'Activation…' : 'Activer maintenant'}
             </Button>
           )}
         </div>

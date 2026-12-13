@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { gzipSync, constants as zlibConstants } from 'node:zlib';
 import { db } from '@/lib/db';
 import { authenticateRequest, AuthError } from '@/lib/auth/authenticate';
+import { SYNC_PULL_PAGE_SIZE } from '@/lib/sync/constants';
 
 /**
  * GET /api/sync/pull?since=<ISO|epoch> — delta par entité, par rôle et
@@ -11,7 +13,35 @@ import { authenticateRequest, AuthError } from '@/lib/auth/authenticate';
  * de ses enfants, un prof ses classes/cours, un admin tout l'établissement.
  */
 
-const MAX_ROWS = 500;
+const MAX_OFFSET = 1_000_000;
+
+/**
+ * Les réponses de synchro contiennent beaucoup de clés et de valeurs répétées.
+ * Les serveurs de production les compressent souvent à la périphérie, mais le
+ * serveur Next local ne le fait pas. Compresser ici réduit aussi les transferts
+ * sur les réseaux mobiles lents. fetch() décompresse automatiquement côté client.
+ */
+function syncJson(request: NextRequest, payload: unknown, status = 200): NextResponse {
+  const body = JSON.stringify(payload);
+  const acceptsGzip = /(?:^|,)\s*gzip(?:\s*;|\s*,|\s*$)/i.test(request.headers.get('accept-encoding') ?? '');
+  if (!acceptsGzip) {
+    return NextResponse.json(payload, {
+      status,
+      headers: { 'vary': 'Accept-Encoding', 'cache-control': 'private, no-store' },
+    });
+  }
+
+  const compressed = gzipSync(body, { level: zlibConstants.Z_BEST_SPEED });
+  return new NextResponse(compressed, {
+    status,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'content-encoding': 'gzip',
+      'vary': 'Accept-Encoding',
+      'cache-control': 'private, no-store',
+    },
+  });
+}
 
 function parseSince(raw: string | null): Date | null {
   if (!raw) return null;
@@ -55,7 +85,16 @@ export async function GET(request: NextRequest) {
     const auth = await authenticateRequest(request);
     const { searchParams } = new URL(request.url);
     const since = parseSince(searchParams.get('since'));
-    const cursor = new Date();
+    const requestedOffset = Number(searchParams.get('offset') ?? '0');
+    if (!Number.isSafeInteger(requestedOffset) || requestedOffset < 0 || requestedOffset > MAX_OFFSET) {
+      return syncJson(request, { error: 'Décalage de synchronisation invalide.' }, 400);
+    }
+    const offset = requestedOffset;
+    // Keep one upper bound for every page. Updates made during a long initial
+    // pull will be picked up by the next delta instead of shifting page offsets.
+    const cursor = parseSince(searchParams.get('snapshot')) ?? new Date();
+    const pageArgs = { skip: offset, take: SYNC_PULL_PAGE_SIZE, orderBy: { id: 'asc' as const } };
+    const eventPageArgs = { skip: offset, take: SYNC_PULL_PAGE_SIZE, orderBy: [{ startsAt: 'asc' as const }, { id: 'asc' as const }] };
     const schoolId = auth.schoolId;
     const role = auth.role;
     const userId = auth.userId;
@@ -65,246 +104,211 @@ export async function GET(request: NextRequest) {
       : role === 'TEACHER'
         ? await teacherClassIds(userId, schoolId)
         : await studentClassIds(scopedStudentIds, schoolId);
-    const teacherStudentIds = role === 'TEACHER'
-      ? (await db.enrolledClass.findMany({ where: { classId: { in: scopedClassIds } }, select: { userId: true } })).map((enrollment) => enrollment.userId)
-      : [];
-    const sinceFilter = since ? { gt: since } : {};
-
     /** Construit le scope Prisma : where schoolId + updatedAt + deletedAt + extra. */
     const where = (extra: Record<string, unknown> = {}) => ({
       schoolId,
-      ...sinceFilter,
+      updatedAt: { ...(since ? { gt: since } : {}), lte: cursor },
       deletedAt: null,
       ...extra,
     });
 
     const entities: Record<string, unknown[]> = {};
-
-    // --- Users ---
     const userSelect = { id: true, schoolId: true, fullName: true, email: true, role: true, photoUrl: true, parentId: true, phone: true, gender: true, birthDate: true, matricule: true, isTitulaire: true, active: true, version: true, updatedAt: true };
-    if (role === 'ADMIN') {
-      entities.users = await db.user.findMany({ where: where(), select: { ...userSelect, parentCode: true }, take: MAX_ROWS });
-    } else if (role === 'TEACHER') {
-      entities.users = await db.user.findMany({ where: where({ OR: [{ id: userId }, { id: { in: teacherStudentIds }, role: 'STUDENT' }] }), select: userSelect, take: MAX_ROWS });
-    } else if (role === 'PARENT') {
-      entities.users = await db.user.findMany({ where: where({ id: { in: scopedStudentIds } }), select: userSelect, take: MAX_ROWS });
-    } else {
-      entities.users = await db.user.findMany({ where: where({ id: userId }), select: userSelect, take: MAX_ROWS });
-    }
 
-    // --- Classes ---
-    if (role === 'ADMIN') {
-      entities.classes = await db.schoolClass.findMany({ where: where(), take: MAX_ROWS });
-    } else if (role === 'TEACHER') {
-      entities.classes = await db.schoolClass.findMany({ where: where({ id: { in: scopedClassIds } }), take: MAX_ROWS });
-    } else {
-      entities.classes = await db.schoolClass.findMany({ where: where({ id: { in: scopedClassIds } }), take: MAX_ROWS });
-    }
-
-    // --- Courses ---
-    if (role === 'ADMIN') {
-      entities.courses = await db.course.findMany({ where: where(), take: MAX_ROWS });
-    } else if (role === 'TEACHER') {
-      entities.courses = await db.course.findMany({ where: where({ teacherId: userId }), take: MAX_ROWS });
-    } else {
-      entities.courses = await db.course.findMany({ where: where({ classId: { in: scopedClassIds } }), take: MAX_ROWS });
-    }
-
-    // --- Grades ---
-    if (role === 'ADMIN') {
-      entities.grades = await db.grade.findMany({ where: where(), take: MAX_ROWS });
-    } else if (role === 'TEACHER') {
-      entities.grades = await db.grade.findMany({ where: where({ teacherId: userId }), take: MAX_ROWS });
-    } else {
-      entities.grades = await db.grade.findMany({ where: where({ studentId: { in: scopedStudentIds } }), take: MAX_ROWS });
-    }
-
-    // --- Homework ---
-    if (role === 'ADMIN') {
-      entities.homework = await db.homework.findMany({ where: where(), take: MAX_ROWS });
-    } else if (role === 'TEACHER') {
-      entities.homework = await db.homework.findMany({ where: where({ teacherId: userId }), take: MAX_ROWS });
-    } else {
-      const courses = await db.course.findMany({ where: { schoolId, classId: { in: scopedClassIds } }, select: { id: true } });
-      entities.homework = await db.homework.findMany({ where: where({ courseId: { in: courses.map((c) => c.id) } }), take: MAX_ROWS });
-    }
-
-    // --- Attendance ---
-    if (role === 'ADMIN') {
-      entities.attendance = await db.attendance.findMany({ where: where(), take: MAX_ROWS });
-    } else if (role === 'TEACHER') {
-      entities.attendance = await db.attendance.findMany({ where: where({ teacherId: userId }), take: MAX_ROWS });
-    } else {
-      entities.attendance = await db.attendance.findMany({ where: where({ studentId: { in: scopedStudentIds } }), take: MAX_ROWS });
-    }
-
-    // --- Submissions (pas de updatedAt/deletedAt : delta via submittedAt) ---
-    const subSince = since ? { gt: since } : {};
-    if (role === 'ADMIN') {
-      entities.submissions = await db.submission.findMany({ where: { schoolId, ...subSince }, take: MAX_ROWS });
-    } else if (role === 'TEACHER') {
-      const courses = await db.course.findMany({ where: { teacherId: userId }, select: { id: true } });
-      const hws = await db.homework.findMany({ where: { courseId: { in: courses.map((c) => c.id) } }, select: { id: true } });
-      entities.submissions = await db.submission.findMany({ where: { schoolId, homeworkId: { in: hws.map((h) => h.id) }, ...subSince }, take: MAX_ROWS });
-    } else {
-      entities.submissions = await db.submission.findMany({ where: { schoolId, studentId: { in: scopedStudentIds }, ...subSince }, take: MAX_ROWS });
-    }
-
-    // --- Lessons ---
-    if (role === 'ADMIN') {
-      entities.lessons = await db.lesson.findMany({ where: where(), take: MAX_ROWS });
-    } else if (role === 'TEACHER') {
-      entities.lessons = await db.lesson.findMany({ where: where({ teacherId: userId }), take: MAX_ROWS });
-    } else {
-      const courses = await db.course.findMany({ where: { schoolId, classId: { in: scopedClassIds } }, select: { id: true } });
-      entities.lessons = await db.lesson.findMany({ where: where({ courseId: { in: courses.map((c) => c.id) }, isPublished: true }), take: MAX_ROWS });
-    }
-
-    // --- Bulletins ---
-    if (role === 'ADMIN') {
-      entities.bulletins = await db.bulletin.findMany({ where: where(), take: MAX_ROWS });
-    } else if (role === 'TEACHER') {
-      entities.bulletins = await db.bulletin.findMany({ where: where({ classId: { in: scopedClassIds } }), take: MAX_ROWS });
-    } else {
-      entities.bulletins = await db.bulletin.findMany({ where: where({ studentId: { in: scopedStudentIds }, status: 'PUBLISHED' }), take: MAX_ROWS });
-    }
-
-    // --- Payments ---
-    if (role === 'ADMIN') {
-      entities.payments = await db.payment.findMany({ where: where(), take: MAX_ROWS });
-    } else if (role === 'PARENT') {
-      entities.payments = await db.payment.findMany({ where: where({ studentId: { in: scopedStudentIds } }), take: MAX_ROWS });
-    } else if (role === 'STUDENT') {
-      entities.payments = await db.payment.findMany({ where: where({ studentId: userId }), take: MAX_ROWS });
-    }
-
-    // --- Messages (delta via createdAt) ---
-    const msgSince = since ? { gt: since } : {};
-    entities.messages = await db.message.findMany({ where: { schoolId, deletedAt: null, OR: [{ senderId: userId }, { recipientId: userId }], createdAt: msgSince }, take: MAX_ROWS });
-
-    // --- Notifications (delta via createdAt) ---
-    const notifSince = since ? { gt: since } : {};
-    const notificationAudience = role === 'ADMIN'
-      ? { OR: [{ userId }, { userId: null }] }
-      : {
-          OR: [
-            { userId },
-            {
-              userId: null,
-              targetRole: { in: ['ALL', role] },
-              OR: [{ targetClassId: '' }, { targetClassId: { in: scopedClassIds } }],
-            },
-          ],
-        };
-    entities.notifications = await db.notification.findMany({ where: { schoolId, deletedAt: null, ...notificationAudience, createdAt: notifSince }, take: MAX_ROWS });
-
-    // --- Schedules ---
-    if (role === 'ADMIN') {
-      entities.schedules = await db.courseSchedule.findMany({ where: where(), take: MAX_ROWS });
-    } else if (role === 'TEACHER') {
-      const courses = await db.course.findMany({ where: { schoolId, teacherId: userId }, select: { id: true } });
-      entities.schedules = await db.courseSchedule.findMany({ where: where({ courseId: { in: courses.map((c) => c.id) } }), take: MAX_ROWS });
-    } else {
-      const courses = await db.course.findMany({ where: { schoolId, classId: { in: scopedClassIds } }, select: { id: true } });
-      entities.schedules = await db.courseSchedule.findMany({ where: where({ courseId: { in: courses.map((c) => c.id) } }), take: MAX_ROWS });
-    }
-
-    // --- Resources ---
-    if (role === 'ADMIN') {
-      entities.resources = await db.ressource.findMany({ where: where(), take: MAX_ROWS });
-    } else {
-      entities.resources = await db.ressource.findMany({
-        where: where({
-          isPublished: true,
-          OR: [
-            { visibility: 'PUBLIC', targetRole: { in: ['ALL', role] } },
-            { visibility: 'SCHOOL', targetRole: { in: ['ALL', role] } },
-            { visibility: 'CLASS', targetRole: { in: ['ALL', role] }, targetClassId: { in: scopedClassIds } },
-            { visibility: 'PRIVATE', createdById: userId },
-          ],
-        }),
-        take: MAX_ROWS,
+    const requestedEntity = searchParams.get('entity');
+    if (requestedEntity) {
+      if (role !== 'ADMIN') {
+        return syncJson(request, { error: 'La pagination par entité est réservée à l’administration.' }, 403);
+      }
+      switch (requestedEntity) {
+        case 'users': entities.users = await db.user.findMany({ where: where(), select: { ...userSelect, parentCode: true }, ...pageArgs }); break;
+        case 'classes': entities.classes = await db.schoolClass.findMany({ where: where(), ...pageArgs }); break;
+        case 'courses': entities.courses = await db.course.findMany({ where: where(), ...pageArgs }); break;
+        case 'grades': entities.grades = await db.grade.findMany({ where: where(), ...pageArgs }); break;
+        case 'homework': entities.homework = await db.homework.findMany({ where: where(), ...pageArgs }); break;
+        case 'attendance': entities.attendance = await db.attendance.findMany({ where: where(), ...pageArgs }); break;
+        case 'submissions': entities.submissions = await db.submission.findMany({ where: { schoolId, submittedAt: { ...(since ? { gt: since } : {}), lte: cursor } }, ...pageArgs }); break;
+        case 'lessons': entities.lessons = await db.lesson.findMany({ where: where(), ...pageArgs }); break;
+        case 'bulletins': entities.bulletins = await db.bulletin.findMany({ where: where(), ...pageArgs }); break;
+        case 'payments': entities.payments = await db.payment.findMany({ where: where(), ...pageArgs }); break;
+        case 'messages': entities.messages = await db.message.findMany({ where: { schoolId, deletedAt: null, OR: [{ senderId: userId }, { recipientId: userId }], createdAt: { ...(since ? { gt: since } : {}), lte: cursor } }, ...pageArgs }); break;
+        case 'notifications': entities.notifications = await db.notification.findMany({ where: { schoolId, deletedAt: null, OR: [{ userId }, { userId: null }], createdAt: { ...(since ? { gt: since } : {}), lte: cursor } }, ...pageArgs }); break;
+        case 'schedules': entities.schedules = await db.courseSchedule.findMany({ where: where(), ...pageArgs }); break;
+        case 'resources': entities.resources = await db.ressource.findMany({ where: where(), ...pageArgs }); break;
+        case 'periods': entities.periods = await db.period.findMany({ where: where(), ...pageArgs }); break;
+        case 'fees': entities.fees = await db.fee.findMany({ where: where(), ...pageArgs }); break;
+        case 'installments': entities.installments = await db.installment.findMany({ where: where(), ...pageArgs }); break;
+        case 'events': entities.events = await db.event.findMany({ where: where(), ...eventPageArgs }); break;
+        case 'absenceJustifications': entities.absenceJustifications = await db.absenceJustification.findMany({ where: where(), ...pageArgs }); break;
+        case 'gradeSnapshots': entities.gradeSnapshots = await db.gradeSnapshot.findMany({ where: { schoolId, createdAt: { ...(since ? { gt: since } : {}), lte: cursor } }, ...pageArgs }); break;
+        default: return syncJson(request, { error: 'Entité de synchronisation inconnue.' }, 400);
+      }
+      const records = entities[requestedEntity] ?? [];
+      return syncJson(request, {
+        cursor: cursor.toISOString(),
+        entityPaging: true,
+        hasMore: records.length === SYNC_PULL_PAGE_SIZE,
+        entities,
+        counts: Object.fromEntries(Object.entries(entities).map(([key, rows]) => [key, rows.length])),
       });
     }
 
-    // --- Periods (Phase 3) ---
-    entities.periods = await db.period.findMany({ where: where(), take: MAX_ROWS });
-
-    // --- Fees + Installments (Phase 3) ---
-    entities.fees = await db.fee.findMany({ where: where(), take: MAX_ROWS });
+    // L'administrateur synchronise plusieurs entités indépendantes. Les lire
+    // en série ajoutait chaque temps SQL au suivant et ralentissait tout le
+    // tableau de bord. Le lot garde les mêmes limites et le même périmètre école.
     if (role === 'ADMIN') {
-      entities.installments = await db.installment.findMany({ where: where(), take: MAX_ROWS });
-    } else if (role === 'PARENT') {
-      entities.installments = await db.installment.findMany({ where: where({ studentId: { in: scopedStudentIds } }), take: MAX_ROWS });
-    } else if (role === 'STUDENT') {
-      entities.installments = await db.installment.findMany({ where: where({ studentId: userId }), take: MAX_ROWS });
-    } else {
-      // TEACHER : pas de vue personnelle sur les tranches (données financières) → hors scope
-      entities.installments = [];
-    }
-
-    // --- Events (Phase 3) ---
-    if (role === 'STUDENT' || role === 'PARENT') {
-      entities.events = await db.event.findMany({
-        where: where({
-          OR: [
-            { targetType: { not: 'CLASS' } },
-            { targetClassId: { in: scopedClassIds } },
-          ],
-        }),
-        orderBy: { startsAt: 'asc' },
-        take: MAX_ROWS,
-      });
-    } else if (role === 'TEACHER') {
-      entities.events = await db.event.findMany({
-        where: where({ OR: [{ targetType: { not: 'CLASS' } }, { targetClassId: { in: scopedClassIds } }] }),
-        orderBy: { startsAt: 'asc' },
-        take: MAX_ROWS,
-      });
-    } else {
-      entities.events = await db.event.findMany({ where: where(), orderBy: { startsAt: 'asc' }, take: MAX_ROWS });
-    }
-
-    // --- AbsenceJustifications (Phase 3) ---
-    if (role === 'ADMIN') {
-      entities.absenceJustifications = await db.absenceJustification.findMany({ where: where(), take: MAX_ROWS });
-    } else if (role === 'TEACHER') {
-      entities.absenceJustifications = await db.absenceJustification.findMany({
-        where: where({ OR: [{ studentId: { in: teacherStudentIds } }, { explainedById: userId }] }),
-        take: MAX_ROWS,
-      });
-    } else if (role === 'PARENT') {
-      entities.absenceJustifications = await db.absenceJustification.findMany({
-        where: where({ OR: [{ explainedById: userId }, { studentId: { in: scopedStudentIds } }] }),
-        take: MAX_ROWS,
-      });
-    } else {
-      entities.absenceJustifications = await db.absenceJustification.findMany({
-        where: where({ studentId: userId }),
-        take: MAX_ROWS,
+      const [users, classes, courses, grades, homework, attendance, submissions, lessons, bulletins, payments, messages, notifications, schedules, resources, periods, fees, installments, events, absenceJustifications, gradeSnapshots] = await Promise.all([
+        db.user.findMany({ where: where(), select: { ...userSelect, parentCode: true }, ...pageArgs }),
+        db.schoolClass.findMany({ where: where(), ...pageArgs }),
+        db.course.findMany({ where: where(), ...pageArgs }),
+        db.grade.findMany({ where: where(), ...pageArgs }),
+        db.homework.findMany({ where: where(), ...pageArgs }),
+        db.attendance.findMany({ where: where(), ...pageArgs }),
+        db.submission.findMany({ where: { schoolId, submittedAt: { ...(since ? { gt: since } : {}), lte: cursor } }, ...pageArgs }),
+        db.lesson.findMany({ where: where(), ...pageArgs }),
+        db.bulletin.findMany({ where: where(), ...pageArgs }),
+        db.payment.findMany({ where: where(), ...pageArgs }),
+        db.message.findMany({ where: { schoolId, deletedAt: null, OR: [{ senderId: userId }, { recipientId: userId }], createdAt: { ...(since ? { gt: since } : {}), lte: cursor } }, ...pageArgs }),
+        db.notification.findMany({ where: { schoolId, deletedAt: null, OR: [{ userId }, { userId: null }], createdAt: { ...(since ? { gt: since } : {}), lte: cursor } }, ...pageArgs }),
+        db.courseSchedule.findMany({ where: where(), ...pageArgs }),
+        db.ressource.findMany({ where: where(), ...pageArgs }),
+        db.period.findMany({ where: where(), ...pageArgs }),
+        db.fee.findMany({ where: where(), ...pageArgs }),
+        db.installment.findMany({ where: where(), ...pageArgs }),
+        db.event.findMany({ where: where(), ...eventPageArgs }),
+        db.absenceJustification.findMany({ where: where(), ...pageArgs }),
+        db.gradeSnapshot.findMany({ where: { schoolId, createdAt: { ...(since ? { gt: since } : {}), lte: cursor } }, ...pageArgs }),
+      ]);
+      Object.assign(entities, { users, classes, courses, grades, homework, attendance, submissions, lessons, bulletins, payments, messages, notifications, schedules, resources, periods, fees, installments, events, absenceJustifications, gradeSnapshots });
+      return syncJson(request, {
+        cursor: cursor.toISOString(),
+        hasMore: Object.values(entities).some((rows) => rows.length === SYNC_PULL_PAGE_SIZE),
+        entityPaging: role === 'ADMIN',
+        hasMoreEntities: Object.entries(entities)
+          .filter(([, rows]) => rows.length === SYNC_PULL_PAGE_SIZE)
+          .map(([entity]) => entity),
+        entities,
+        counts: Object.fromEntries(Object.entries(entities).map(([key, rows]) => [key, rows.length])),
       });
     }
 
-    // --- GradeSnapshots (Phase 3 — pas de updatedAt/deletedAt : delta via createdAt) ---
-    const snapshotSince = since ? { gt: since } : {};
-    if (role === 'ADMIN') {
-      entities.gradeSnapshots = await db.gradeSnapshot.findMany({ where: { schoolId, ...snapshotSince }, take: MAX_ROWS });
-    } else if (role === 'TEACHER') {
-      entities.gradeSnapshots = await db.gradeSnapshot.findMany({ where: { schoolId, studentId: { in: teacherStudentIds }, ...snapshotSince }, take: MAX_ROWS });
-    } else {
-      entities.gradeSnapshots = await db.gradeSnapshot.findMany({ where: { schoolId, studentId: { in: scopedStudentIds }, ...snapshotSince }, take: MAX_ROWS });
-    }
+    // Les cours sont lus une fois pour les écrans visibles et les modules qui
+    // en dépendent (devoirs, leçons, horaires, remises). Les autres lectures
+    // partent en parallèle pour éviter d'additionner les temps SQL.
+    const courseFilter = role === 'TEACHER' ? { teacherId: userId } : { classId: { in: scopedClassIds } };
+    const scopedCourseIdsPromise = db.course
+      .findMany({ where: { schoolId, ...courseFilter }, select: { id: true } })
+      .then((rows) => rows.map((course) => course.id));
+    const coursesPromise = db.course.findMany({
+      where: where(role === 'TEACHER' ? { teacherId: userId } : { classId: { in: scopedClassIds } }),
+      ...pageArgs,
+    });
+    const teacherHomeworkIdsPromise = role === 'TEACHER'
+      ? scopedCourseIdsPromise.then((courseIds) => db.homework.findMany({
+          where: { courseId: { in: courseIds } },
+          select: { id: true },
+        }).then((rows) => rows.map((homework) => homework.id)))
+      : Promise.resolve<string[]>([]);
 
-    return NextResponse.json({
+    const subSince = { submittedAt: { ...(since ? { gt: since } : {}), lte: cursor } };
+    const msgSince = { ...(since ? { gt: since } : {}), lte: cursor };
+    const notifSince = { ...(since ? { gt: since } : {}), lte: cursor };
+    const notificationAudience = {
+      OR: [
+        { userId },
+        {
+          userId: null,
+          targetRole: { in: ['ALL', role] },
+          OR: [{ targetClassId: '' }, { targetClassId: { in: scopedClassIds } }],
+        },
+      ],
+    };
+    const snapshotSince = { createdAt: { ...(since ? { gt: since } : {}), lte: cursor } };
+    const eventScope = role === 'STUDENT' || role === 'PARENT' || role === 'TEACHER'
+      ? { OR: [{ targetType: { not: 'CLASS' } }, { targetClassId: { in: scopedClassIds } }] }
+      : {};
+    const resourceScope = {
+      isPublished: true,
+      OR: [
+        { visibility: 'PUBLIC', targetRole: { in: ['ALL', role] } },
+        { visibility: 'SCHOOL', targetRole: { in: ['ALL', role] } },
+        { visibility: 'CLASS', targetRole: { in: ['ALL', role] }, targetClassId: { in: scopedClassIds } },
+        { visibility: 'PRIVATE', createdById: userId },
+      ],
+    };
+
+    const [users, classes, courses, grades, homework, attendance, submissions, lessons, bulletins, payments, messages, notifications, schedules, resources, periods, fees, installments, events, absenceJustifications, gradeSnapshots] = await Promise.all([
+      db.user.findMany({
+        where: where(role === 'TEACHER'
+          ? { OR: [{ id: userId }, { role: 'STUDENT', classEnrollments: { some: { classId: { in: scopedClassIds } } } }] }
+          : role === 'PARENT'
+            ? { id: { in: scopedStudentIds } }
+            : { id: userId }),
+        select: userSelect,
+        ...pageArgs,
+      }),
+      db.schoolClass.findMany({ where: where({ id: { in: scopedClassIds } }), ...pageArgs }),
+      coursesPromise,
+      db.grade.findMany({ where: where(role === 'TEACHER' ? { teacherId: userId } : { studentId: { in: scopedStudentIds } }), ...pageArgs }),
+      role === 'TEACHER'
+        ? db.homework.findMany({ where: where({ teacherId: userId }), ...pageArgs })
+        : scopedCourseIdsPromise.then((courseIds) => db.homework.findMany({ where: where({ courseId: { in: courseIds } }), ...pageArgs })),
+      db.attendance.findMany({ where: where(role === 'TEACHER' ? { teacherId: userId } : { studentId: { in: scopedStudentIds } }), ...pageArgs }),
+      role === 'TEACHER'
+        ? teacherHomeworkIdsPromise.then((homeworkIds) => db.submission.findMany({ where: { schoolId, homeworkId: { in: homeworkIds }, ...subSince }, ...pageArgs }))
+        : db.submission.findMany({ where: { schoolId, studentId: { in: scopedStudentIds }, ...subSince }, ...pageArgs }),
+      role === 'TEACHER'
+        ? db.lesson.findMany({ where: where({ teacherId: userId }), ...pageArgs })
+        : scopedCourseIdsPromise.then((courseIds) => db.lesson.findMany({ where: where({ courseId: { in: courseIds }, isPublished: true }), ...pageArgs })),
+      db.bulletin.findMany({
+        where: where(role === 'TEACHER'
+          ? { classId: { in: scopedClassIds } }
+          : { studentId: { in: scopedStudentIds }, status: 'PUBLISHED' }),
+        ...pageArgs,
+      }),
+      role === 'PARENT'
+        ? db.payment.findMany({ where: where({ studentId: { in: scopedStudentIds } }), ...pageArgs })
+        : role === 'STUDENT'
+          ? db.payment.findMany({ where: where({ studentId: userId }), ...pageArgs })
+          : Promise.resolve([]),
+      db.message.findMany({ where: { schoolId, deletedAt: null, OR: [{ senderId: userId }, { recipientId: userId }], createdAt: msgSince }, ...pageArgs }),
+      db.notification.findMany({ where: { schoolId, deletedAt: null, ...notificationAudience, createdAt: notifSince }, ...pageArgs }),
+      scopedCourseIdsPromise.then((courseIds) => db.courseSchedule.findMany({ where: where({ courseId: { in: courseIds } }), ...pageArgs })),
+      db.ressource.findMany({ where: where(role === 'ADMIN' ? {} : resourceScope), ...pageArgs }),
+      db.period.findMany({ where: where(), ...pageArgs }),
+      db.fee.findMany({ where: where(), ...pageArgs }),
+      role === 'PARENT'
+        ? db.installment.findMany({ where: where({ studentId: { in: scopedStudentIds } }), ...pageArgs })
+        : role === 'STUDENT'
+          ? db.installment.findMany({ where: where({ studentId: userId }), ...pageArgs })
+          : Promise.resolve([]),
+      db.event.findMany({ where: where(eventScope), ...eventPageArgs }),
+      db.absenceJustification.findMany({
+        where: where(role === 'TEACHER'
+          ? { OR: [{ student: { classEnrollments: { some: { classId: { in: scopedClassIds } } } } }, { explainedById: userId }] }
+          : role === 'PARENT'
+            ? { OR: [{ explainedById: userId }, { studentId: { in: scopedStudentIds } }] }
+            : { studentId: userId }),
+        ...pageArgs,
+      }),
+      role === 'TEACHER'
+        ? db.gradeSnapshot.findMany({ where: { schoolId, student: { classEnrollments: { some: { classId: { in: scopedClassIds } } } }, ...snapshotSince }, ...pageArgs })
+        : db.gradeSnapshot.findMany({ where: { schoolId, studentId: { in: scopedStudentIds }, ...snapshotSince }, ...pageArgs }),
+    ]);
+    Object.assign(entities, { users, classes, courses, grades, homework, attendance, submissions, lessons, bulletins, payments, messages, notifications, schedules, resources, periods, fees, installments, events, absenceJustifications, gradeSnapshots });
+
+    return syncJson(request, {
       cursor: cursor.toISOString(),
+      hasMore: Object.values(entities).some((rows) => rows.length === SYNC_PULL_PAGE_SIZE),
+      entityPaging: false,
       entities,
       counts: Object.fromEntries(Object.entries(entities).map(([k, v]) => [k, (v as unknown[]).length])),
     });
   } catch (error: unknown) {
     if (error instanceof AuthError) {
-      return NextResponse.json({ error: error.message }, { status: error.status });
+      return syncJson(request, { error: error.message }, error.status);
     }
     const message = error instanceof Error ? error.message : 'Erreur de synchronisation';
-    return NextResponse.json({ error: message }, { status: 500 });
+    return syncJson(request, { error: message }, 500);
   }
 }

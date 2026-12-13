@@ -1,12 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
+import { Prisma } from '@prisma/client';
 import { authenticateRequest, AuthError } from '@/lib/auth/authenticate';
 import { syncStudentReport } from '@/lib/grade-sync';
 import { assertYearOpen } from '@/lib/year-status';
 import { assertGradePeriodOpen, calendarWeek } from '@/lib/academic-closures';
 import { assertGradeWritable } from '@/lib/business/average-service';
 import { auditFromRequest } from '@/lib/api/audit';
-import { resolveClassCoefficients } from '@/lib/coefficient-resolver';
 import {
   ensureQuickEvaluation,
   isPeriodKey,
@@ -64,12 +64,43 @@ export async function GET(request: NextRequest) {
     const to = searchParams.get('to');
     const groupBy = searchParams.get('groupBy');
     const groupValue = searchParams.get('groupValue');
+    const status = searchParams.get('status');
+    const cursorId = searchParams.get('cursor');
+    const requestedLimit = Number(searchParams.get('limit'));
+    const limit = Number.isFinite(requestedLimit) && requestedLimit > 0
+      ? Math.min(Math.floor(requestedLimit), 1000)
+      : 200;
 
     if (!schoolId || (schoolId !== auth.schoolId && auth.role !== 'PARENT')) {
       return NextResponse.json({ error: 'schoolId invalide' }, { status: 400 });
     }
 
+    // Le tableau d'accueil n'a besoin que d'une agrégation. Renvoyer toutes
+    // les notes ici faisait télécharger et sérialiser des centaines de milliers
+    // de lignes pour dessiner quatre barres.
+    if (searchParams.get('summary') === 'distribution') {
+      if (auth.role !== 'ADMIN') {
+        return NextResponse.json({ error: 'Accès non autorisé' }, { status: 403 });
+      }
+      const [distribution] = await db.$queryRaw<Array<{
+        excellent: number;
+        bien: number;
+        moyen: number;
+        faible: number;
+      }>>(Prisma.sql`
+        SELECT
+          COUNT(*) FILTER (WHERE "maxScore" > 0 AND ("score" / "maxScore") >= 0.80)::int AS excellent,
+          COUNT(*) FILTER (WHERE "maxScore" > 0 AND ("score" / "maxScore") >= 0.60 AND ("score" / "maxScore") < 0.80)::int AS bien,
+          COUNT(*) FILTER (WHERE "maxScore" > 0 AND ("score" / "maxScore") >= 0.40 AND ("score" / "maxScore") < 0.60)::int AS moyen,
+          COUNT(*) FILTER (WHERE "maxScore" > 0 AND ("score" / "maxScore") < 0.40)::int AS faible
+        FROM "Grade"
+        WHERE "schoolId" = ${schoolId} AND "deletedAt" IS NULL
+      `);
+      return NextResponse.json({ distribution });
+    }
+
     const where: Record<string, unknown> = { schoolId };
+    where.deletedAt = null;
 
     if (studentId) {
       if (auth.role === 'PARENT') {
@@ -87,6 +118,7 @@ export async function GET(request: NextRequest) {
     } else if (auth.role === 'STUDENT') {
       where.studentId = auth.userId;
     }
+    if (status) where.status = status;
     if (courseId) where.courseId = courseId;
     if (auth.role === 'TEACHER') {
       if (teacherId && teacherId !== auth.userId) {
@@ -123,36 +155,60 @@ export async function GET(request: NextRequest) {
     }
     applyTimeFilter(where, groupBy, groupValue);
 
-    const grades = await db.grade.findMany({
+    const page = await db.grade.findMany({
       where,
       include: {
         course: { select: { id: true, name: true, classId: true, coefficient: true } },
         student: { select: { id: true, fullName: true, role: true } },
         teacher: { select: { id: true, fullName: true, role: true } },
       },
-      orderBy: [{ courseId: 'asc' }, { createdAt: 'asc' }],
+      orderBy: [{ evaluationDate: 'desc' }, { id: 'desc' }],
+      take: limit + 1,
+      ...(cursorId ? { cursor: { id: cursorId }, skip: 1 } : {}),
     });
+    const hasMore = page.length > limit;
+    const grades = hasMore ? page.slice(0, limit) : page;
 
-    // Coefficients effectifs par classe (table Coefficient prioritaire)
-    const byClass = new Map<string, Record<string, number>>();
-    const coursesForClass = new Map<string, { id: string; coefficient: number }[]>();
-    for (const g of grades) {
-      const cid = g.course.classId || '';
-      if (!cid) continue;
-      if (!coursesForClass.has(cid)) coursesForClass.set(cid, []);
-      coursesForClass.get(cid)!.push({ id: g.courseId, coefficient: g.course.coefficient });
-    }
-    for (const [cid, list] of coursesForClass) {
-      const { byCourse } = await resolveClassCoefficients(schoolId, cid, list);
-      byClass.set(cid, byCourse);
+    // Charger les coefficients en lot. Appeler resolveClassCoefficients pour
+    // chaque classe provoquait deux requêtes séquentielles par classe et
+    // bloquait les écrans sur les grandes écoles.
+    const classIds = Array.from(new Set(grades.map((grade) => grade.course.classId).filter((id): id is string => Boolean(id))));
+    const activeYear = await db.schoolYear.findFirst({
+      where: { schoolId, status: { not: 'CLOSED' } },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true },
+    });
+    const coefficientRows = classIds.length
+      ? await db.coefficient.findMany({
+          where: {
+            schoolId,
+            classId: { in: classIds },
+            ...(activeYear ? { schoolYearId: activeYear.id } : {}),
+            isActive: true,
+          },
+          select: { classId: true, courseId: true, coefficient: true },
+        })
+      : [];
+    const coefficientByClassAndCourse = new Map<string, number>();
+    for (const row of coefficientRows) {
+      if (row.coefficient > 0) coefficientByClassAndCourse.set(`${row.classId}:${row.courseId}`, row.coefficient);
     }
 
     const enriched = grades.map((g) => ({
       ...g,
-      effectiveCoefficient: (byClass.get(g.course.classId || '') || {})[g.courseId] ?? g.course.coefficient ?? 1,
+      effectiveCoefficient:
+        coefficientByClassAndCourse.get(`${g.course.classId || ''}:${g.courseId}`) ??
+        (g.course.coefficient > 0 ? g.course.coefficient : 1),
     }));
 
-    return NextResponse.json({ grades: enriched });
+    return NextResponse.json({
+      grades: enriched,
+      pagination: {
+        limit,
+        hasMore,
+        nextCursor: hasMore ? grades.at(-1)?.id ?? null : null,
+      },
+    });
   } catch (err: unknown) {
     if (err instanceof AuthError) {
       return NextResponse.json({ error: err.message }, { status: err.status });

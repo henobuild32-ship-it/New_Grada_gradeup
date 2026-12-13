@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex, nofollow">
+    <title>Réparation GradeUp</title>
+    <style>
+      *{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:#f3f6fb;color:#111820;font:16px/1.5 system-ui,sans-serif}
+      main{width:min(100%,480px);padding:32px;border:1px solid #dce3ec;border-radius:24px;background:#fff;text-align:center;box-shadow:0 24px 70px -40px #0f172a}
+      img{width:88px;height:88px;object-fit:contain;border-radius:20px;background:#111820;padding:8px}h1{margin:20px 0 8px;font-size:22px}p{margin:0;color:#526071}
+    </style>
+  </head>
+  <body>
+    <main>
+      <img src="/logo-gradeup-mark.png" alt="GradeUp">
+      <h1>Réparation de l’application</h1>
+      <p>Nettoyage de l’ancienne version en cours. Tes comptes et données restent conservés.</p>
+    </main>
+    <script>
+      (async function () {
+        try {
+          if ('serviceWorker' in navigator) {
+            const registrations = await navigator.serviceWorker.getRegistrations();
+            await Promise.all(registrations.map((registration) => registration.unregister()));
+          }
+          if ('caches' in window) {
+            const keys = await caches.keys();
+            const gradeUpCaches = keys.filter((key) => /gradeup|serwist|workbox/i.test(key));
+            await Promise.all(gradeUpCaches.map((key) => caches.delete(key)));
+          }
+        } catch (error) {
+          console.warn('[GradeUp] Cache cleanup was partial:', error);
+        }
+        window.location.replace('/app?view=entry');
+      })();
+    </script>
+  </body>
+</html>

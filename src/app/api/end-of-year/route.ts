@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
-import { notifyUser } from '@/services/notifications/notificationEngine';
 import { authenticateRequest, authenticateRequestActive, AuthError } from '@/lib/auth/authenticate';
 
 export async function GET(request: NextRequest) {
@@ -22,7 +21,7 @@ export async function GET(request: NextRequest) {
     const classes = await db.schoolClass.findMany({
       where: { schoolId, ...(auth.role === 'TEACHER' ? { id: { in: teacherCourses.map((course) => course.classId) } } : {}) },
       include: {
-        _count: { select: { enrollments: true } },
+        enrollments: { select: { userId: true, user: { select: { id: true, fullName: true, parentId: true } } } },
       },
       orderBy: { name: 'asc' },
     });
@@ -105,56 +104,43 @@ export async function GET(request: NextRequest) {
     }
 
     // Analyse par classe
-    const classAnalysis = await Promise.all(
-      classes.map(async (cls) => {
-        const enrollments = await db.enrolledClass.findMany({
-          where: { classId: cls.id },
-          include: { user: { select: { id: true } } },
-        });
-        const studentIds = enrollments.map((e) => e.user.id);
+    const studentIds = [...new Set(classes.flatMap((cls) => cls.enrollments.map((enroll) => enroll.userId)))];
+    const allGrades = studentIds.length > 0 ? await db.grade.findMany({
+      where: { schoolId, studentId: { in: studentIds } },
+      select: { studentId: true, score: true, maxScore: true },
+    }) : [];
+    const gradeTotals = buildGradeTotals(allGrades);
+    const classAnalysis = classes.map((cls) => {
+      let passages = 0;
+      let redoublements = 0;
+      let finsCursus = 0;
+      let enAttente = 0;
+      let sansNotes = 0;
 
-        const allGrades = await db.grade.findMany({
-          where: { schoolId, studentId: { in: studentIds } },
-        });
+      for (const enroll of cls.enrollments) {
+        const totals = gradeTotals.get(enroll.userId);
+        if (!totals || totals.count === 0) {
+          sansNotes++;
+          enAttente++;
+          continue;
+        }
+        const avg20 = totals.sumMax > 0 ? (totals.sumScore / totals.sumMax) * 20 : 0;
+        if (avg20 >= 10) passages++;
+        else if (avg20 < 9) redoublements++;
+        else enAttente++;
+      }
 
-        let passages = 0;
-        let redoublements = 0;
-        let finsCursus = 0;
-        let enAttente = 0;
-        let sansNotes = 0;
-
-        studentIds.forEach((sid) => {
-          const sg = allGrades.filter((g) => g.studentId === sid);
-          if (sg.length === 0) {
-            sansNotes++;
-            enAttente++;
-            return;
-          }
-          const sumScore = sg.reduce((s, g) => s + g.score, 0);
-          const sumMax = sg.reduce((s, g) => s + g.maxScore, 0);
-          const avg20 = sumMax > 0 ? (sumScore / sumMax) * 20 : 0;
-          if (avg20 >= 10) passages++;
-          else if (avg20 < 9) redoublements++;
-          else enAttente++;
-        });
-
-        return {
-          classId: cls.id,
-          className: cls.name,
-          totalStudents: studentIds.length,
-          passages,
-          redoublements,
-          finsCursus,
-          enAttente,
-          sansNotes,
-        };
-      })
-    );
+      return { classId: cls.id, className: cls.name, totalStudents: cls.enrollments.length, passages, redoublements, finsCursus, enAttente, sansNotes };
+    });
 
     // Récapitulatif consolidé + diagnostics + transitions planifiées (scope global)
     if (scope === 'global') {
-      const recap = await buildSchoolWideRecap(schoolId);
-      const diagnostics = await buildDiagnostics(schoolId);
+      const existingDecisions = await db.deliberationDecision.findMany({
+        where: { schoolId, academicYear: getCurrentAcademicYear(), deletedAt: null },
+        select: { studentId: true, classId: true, decision: true },
+      });
+      const recap = buildSchoolWideRecap(classes, gradeTotals, existingDecisions);
+      const diagnostics = await buildDiagnostics(schoolId, classes, gradeTotals);
       return NextResponse.json({ classes: classAnalysis, recap, diagnostics });
     }
 
@@ -166,20 +152,11 @@ export async function GET(request: NextRequest) {
   }
 }
 
-async function buildSchoolWideRecap(schoolId: string) {
-  const classes = await db.schoolClass.findMany({
-    where: { schoolId },
-    include: { enrollments: { include: { user: { select: { id: true, fullName: true } } } } },
-  });
-
-  const studentIds = classes.flatMap((c) => c.enrollments.map((e) => e.userId));
-  const allGrades = await db.grade.findMany({
-    where: { schoolId, studentId: { in: studentIds } },
-  });
-  const existingDecisions = await db.deliberationDecision.findMany({
-    where: { schoolId, academicYear: getCurrentAcademicYear() },
-  });
-
+function buildSchoolWideRecap(
+  classes: Array<{ id: string; name: string; level: string; cycle: string; section: string; option: string; enrollments: Array<{ userId: string; user: { fullName: string } }> }>,
+  gradeTotals: Map<string, GradeTotals>,
+  existingDecisions: Array<{ studentId: string; classId: string; decision: string }>
+) {
   const byClass: Record<string, { className: string; total: number; promoted: number; redoubling: number; leaving: number }> = {};
   const plannedTransitions: {
     studentId: string; fullName: string; currentClass: string;
@@ -190,6 +167,7 @@ async function buildSchoolWideRecap(schoolId: string) {
   let promoted = 0;
   let redoubling = 0;
   let leaving = 0;
+  const decisionIndex = indexDecisions(existingDecisions);
 
   for (const cls of classes) {
     byClass[cls.id] = { className: cls.name, total: 0, promoted: 0, redoubling: 0, leaving: 0 };
@@ -198,7 +176,7 @@ async function buildSchoolWideRecap(schoolId: string) {
       total++;
       byClass[cls.id].total++;
 
-      const decision = resolveDecision(existingDecisions, sid, cls.id, allGrades, sid);
+      const decision = resolveDecision(decisionIndex, sid, cls.id, gradeTotals);
       const norm = normalizeDecision(decision);
 
       if (norm === 'promoted') {
@@ -210,7 +188,7 @@ async function buildSchoolWideRecap(schoolId: string) {
           fullName: enroll.user.fullName,
           currentClass: cls.name,
           decision,
-          targetClass: next ? next.name : null,
+          targetClass: next ? classNameForTransition(next, cls.section, cls.option) : null,
         });
       } else if (norm === 'redoubling') {
         redoubling++;
@@ -241,26 +219,20 @@ async function buildSchoolWideRecap(schoolId: string) {
   return { total, promoted, redoubling, leaving, byClass };
 }
 
-async function buildDiagnostics(schoolId: string) {
-  const classes = await db.schoolClass.findMany({
-    where: { schoolId },
-    include: { enrollments: { include: { user: { select: { id: true } } } } },
-  });
-  const studentIds = classes.flatMap((c) => c.enrollments.map((e) => e.userId));
-  const grades = await db.grade.findMany({ where: { schoolId, studentId: { in: studentIds } } });
+async function buildDiagnostics(
+  schoolId: string,
+  classes: Array<{ id: string; name: string; enrollments: Array<{ userId: string }> }>,
+  gradeTotals: Map<string, GradeTotals>
+) {
   const reportCards = await db.reportCard.findMany({ where: { schoolId } });
+  const studentsWithoutGrades = classes.reduce((count, cls) => count + cls.enrollments.filter((enroll) => !gradeTotals.has(enroll.userId)).length, 0);
 
-  const studentsWithoutGrades = studentIds.filter(
-    (sid) => !grades.some((g) => g.studentId === sid)
-  ).length;
-
-  const unvalidatedBulletins = reportCards.filter((rc) => rc.status !== 'validated').length;
+  const unvalidatedBulletins = reportCards.filter((rc) => !['validated', 'published'].includes(rc.status)).length;
 
   const classesIncomplete: string[] = [];
   for (const cls of classes) {
-    const sids = cls.enrollments.map((e) => e.userId);
-    const withGrades = sids.filter((sid) => grades.some((g) => g.studentId === sid)).length;
-    if (sids.length > 0 && withGrades < sids.length) classesIncomplete.push(cls.name);
+    const withGrades = cls.enrollments.filter((enroll) => gradeTotals.has(enroll.userId)).length;
+    if (cls.enrollments.length > 0 && withGrades < cls.enrollments.length) classesIncomplete.push(cls.name);
   }
 
   const anomalies: string[] = [];
@@ -291,21 +263,45 @@ function computeAutoDecision(overallAverage: number, unjustifiedAbsences: number
   return 'en_deliberation';
 }
 
+type GradeTotals = { sumScore: number; sumMax: number; count: number };
+
+function buildGradeTotals(grades: Array<{ studentId: string; score: number; maxScore: number }>) {
+  const totals = new Map<string, GradeTotals>();
+  for (const grade of grades) {
+    const current = totals.get(grade.studentId) || { sumScore: 0, sumMax: 0, count: 0 };
+    current.sumScore += grade.score;
+    current.sumMax += grade.maxScore;
+    current.count++;
+    totals.set(grade.studentId, current);
+  }
+  return totals;
+}
+
+function decisionKey(studentId: string, classId: string) {
+  return `${studentId}\0${classId}`;
+}
+
+function indexDecisions(decisions: Array<{ studentId: string; classId: string; decision: string }>) {
+  const index = new Map<string, string>();
+  for (const decision of decisions) {
+    const key = decisionKey(decision.studentId, decision.classId);
+    if (!index.has(key)) index.set(key, decision.decision);
+  }
+  return index;
+}
+
 // Résout la décision réelle : délibération enregistrée en priorité, sinon auto.
 function resolveDecision(
-  decisions: { studentId: string; classId: string; decision: string }[],
+  decisions: Map<string, string>,
   studentId: string,
   classId: string,
-  grades: { studentId: string; score: number; maxScore: number }[],
-  _sid: string
+  gradeTotals: Map<string, GradeTotals>
 ): string {
-  const recorded = decisions.find((d) => d.studentId === studentId && d.classId === classId);
-  if (recorded) return recorded.decision;
-  const sg = grades.filter((g) => g.studentId === studentId);
-  if (sg.length === 0) return 'en_deliberation';
-  const sumScore = sg.reduce((s, g) => s + g.score, 0);
-  const sumMax = sg.reduce((s, g) => s + g.maxScore, 0);
-  const avg20 = sumMax > 0 ? (sumScore / sumMax) * 20 : 0;
+  const recorded = decisions.get(decisionKey(studentId, classId));
+  if (recorded) return recorded;
+  const totals = gradeTotals.get(studentId);
+  if (!totals || totals.count === 0) return 'en_deliberation';
+  const avg20 = totals.sumMax > 0 ? (totals.sumScore / totals.sumMax) * 20 : 0;
   return computeAutoDecision(avg20, 0);
 }
 
@@ -429,109 +425,154 @@ async function executeSchoolWideTransition(schoolId: string, adminId: string, ne
   });
 
   const studentIds = classes.flatMap((c) => c.enrollments.map((e) => e.userId));
-  const allGrades = await db.grade.findMany({ where: { schoolId, studentId: { in: studentIds } } });
-  const existingDecisions = await db.deliberationDecision.findMany({
-    where: { schoolId, academicYear: getCurrentAcademicYear() },
-  });
+  const uniqueStudentIds = [...new Set(studentIds)];
+  const [allGrades, existingDecisions] = await Promise.all([
+    uniqueStudentIds.length ? db.grade.findMany({
+      where: { schoolId, studentId: { in: uniqueStudentIds } },
+      select: { studentId: true, score: true, maxScore: true },
+    }) : Promise.resolve([]),
+    db.deliberationDecision.findMany({
+      where: { schoolId, academicYear: getCurrentAcademicYear(), deletedAt: null },
+      select: { studentId: true, classId: true, decision: true },
+    }),
+  ]);
+  const gradeTotals = buildGradeTotals(allGrades);
+  const decisionIndex = indexDecisions(existingDecisions);
 
-  const tx: any[] = [];
   let promoted = 0;
   let redoubling = 0;
   let leaving = 0;
-  const notified: { userId: string; parentId?: string | null; fullName: string; label: string }[] = [];
+  const promotedStudents: Array<{ studentId: string; currentClassId: string; targetName: string }> = [];
+  const redoublingIds: string[] = [];
+  const leavingIds: string[] = [];
+  const transitionNotices: Array<{ userId: string; parentId: string | null; fullName: string; label: string }> = [];
+  const targetClasses = new Map<string, { name: string; level: string; cycle: string; section: string; option: string; fees: number }>();
 
   for (const cls of classes) {
     for (const enroll of cls.enrollments) {
       const sid = enroll.userId;
-      const decision = resolveDecision(existingDecisions, sid, cls.id, allGrades, sid);
+      const decision = resolveDecision(decisionIndex, sid, cls.id, gradeTotals);
       const norm = normalizeDecision(decision);
 
       if (norm === 'promoted') {
         const next = getNextLevel(cls.level, cls.name, cls.cycle);
         if (!next) {
-          // Fin de cursus -> sortie
-          tx.push(db.user.update({ where: { id: sid }, data: { academicYear: newYear, active: false } }));
+          leavingIds.push(sid);
           leaving++;
-          notified.push({ userId: sid, parentId: enroll.user.parentId, fullName: enroll.user.fullName, label: 'Fin de cursus (diplômé)' });
+          transitionNotices.push({ userId: sid, parentId: enroll.user.parentId, fullName: enroll.user.fullName, label: 'Fin de cursus (diplômé)' });
           continue;
         }
-        let nextClass = await db.schoolClass.findFirst({ where: { schoolId, name: next.name, level: next.level, cycle: next.cycle } });
-        if (!nextClass) {
-          nextClass = await db.schoolClass.create({
-            data: {
-              schoolId,
-              name: next.name,
-              level: next.level,
-              cycle: next.cycle,
-              section: next.cycle === 'Humanites' ? cls.section : '',
-              option: next.cycle === 'Humanites' ? cls.option : '',
-              fees: cls.fees,
-            },
+        const targetName = classNameForTransition(next, cls.section, cls.option);
+        if (!targetClasses.has(targetName)) {
+          targetClasses.set(targetName, {
+            name: targetName,
+            level: next.level,
+            cycle: next.cycle,
+            section: next.cycle === 'Humanites' ? cls.section : '',
+            option: next.cycle === 'Humanites' ? cls.option : '',
+            fees: cls.fees,
           });
         }
-        tx.push(db.enrolledClass.deleteMany({ where: { userId: sid, classId: cls.id } }));
-        tx.push(db.enrolledClass.upsert({
-          where: { userId_classId: { userId: sid, classId: nextClass.id } },
-          create: { userId: sid, classId: nextClass.id },
-          update: {},
-        }));
-        tx.push(db.user.update({ where: { id: sid }, data: { academicYear: newYear } }));
+        promotedStudents.push({ studentId: sid, currentClassId: cls.id, targetName });
         promoted++;
-        notified.push({ userId: sid, parentId: enroll.user.parentId, fullName: enroll.user.fullName, label: `Admis(e) en ${next.name}` });
+        transitionNotices.push({ userId: sid, parentId: enroll.user.parentId, fullName: enroll.user.fullName, label: `Admis(e) en ${targetName}` });
       } else if (norm === 'redoubling') {
-        tx.push(db.user.update({ where: { id: sid }, data: { academicYear: newYear } }));
+        redoublingIds.push(sid);
         redoubling++;
-        notified.push({ userId: sid, parentId: enroll.user.parentId, fullName: enroll.user.fullName, label: 'Non admis(e) - redoublement' });
+        transitionNotices.push({ userId: sid, parentId: enroll.user.parentId, fullName: enroll.user.fullName, label: 'Non admis(e) - redoublement' });
       } else if (norm === 'leaving') {
-        tx.push(db.user.update({ where: { id: sid }, data: { academicYear: newYear, active: false } }));
+        leavingIds.push(sid);
         leaving++;
-        notified.push({ userId: sid, parentId: enroll.user.parentId, fullName: enroll.user.fullName, label: 'Sortie de l\'établissement' });
+        transitionNotices.push({ userId: sid, parentId: enroll.user.parentId, fullName: enroll.user.fullName, label: 'Sortie de l\'établissement' });
       } else {
         // en délibération -> maintien en attendant décision définitive
-        tx.push(db.user.update({ where: { id: sid }, data: { academicYear: newYear } }));
+        redoublingIds.push(sid);
         redoubling++;
-        notified.push({ userId: sid, parentId: enroll.user.parentId, fullName: enroll.user.fullName, label: 'Maintien (délibération en attente)' });
+        transitionNotices.push({ userId: sid, parentId: enroll.user.parentId, fullName: enroll.user.fullName, label: 'Maintien (délibération en attente)' });
       }
     }
   }
 
-  // Historise la clôture + ouvre la nouvelle année
-  tx.push(db.schoolYear.upsert({
-    where: { schoolId_year: { schoolId, year: getCurrentAcademicYear() } },
-    create: { schoolId, year: getCurrentAcademicYear(), status: 'CLOSED', closedById: adminId, closedAt: new Date(), transitionData: { newYear, promoted, redoubling, leaving } },
-    update: { status: 'CLOSED', closedById: adminId, closedAt: new Date(), transitionData: { newYear, promoted, redoubling, leaving } },
-  }));
-  tx.push(db.schoolYear.upsert({
-    where: { schoolId_year: { schoolId, year: newYear } },
-    create: { schoolId, year: newYear, status: 'OPEN' },
-    update: { status: 'OPEN' },
-  }));
-
-  await db.$transaction(tx);
-
-  // Notifications temps réel (déjà diffusées via Supabase Realtime)
-  for (const n of notified) {
-    try { await notifyUser({
-      schoolId,
-      userId: n.userId,
-      title: 'Résultat de fin d\'année',
-      message: `Votre situation pour ${newYear} : ${n.label}.`,
-      type: 'SYSTEM',
-      priority: 'HIGH',
-    }); } catch (e) { console.error('[EndOfYear] Student notification failed (non-blocking):', e); }
-    if (n.parentId) {
-      try { await notifyUser({
-        schoolId,
-        userId: n.parentId,
-        title: `Résultat : ${n.fullName}`,
-        message: `Situation de fin d'année de ${n.fullName} (${newYear}) : ${n.label}.`,
-        type: 'SYSTEM',
-        priority: 'HIGH',
-      }); } catch (e) { console.error('[EndOfYear] Parent notification failed (non-blocking):', e); }
+  const requestedTargetNames = [...targetClasses.keys()];
+  if (requestedTargetNames.length > 0) {
+    const existingTargets = await db.schoolClass.findMany({ where: { schoolId, name: { in: requestedTargetNames } } });
+    const existingNames = new Set(existingTargets.map((schoolClass) => schoolClass.name));
+    const missingTargets = [...targetClasses.values()].filter((target) => !existingNames.has(target.name));
+    if (missingTargets.length > 0) {
+      await db.schoolClass.createMany({ data: missingTargets.map((target) => ({ schoolId, ...target })), skipDuplicates: true });
     }
   }
+  const targetClassesByName = requestedTargetNames.length > 0
+    ? new Map((await db.schoolClass.findMany({ where: { schoolId, name: { in: requestedTargetNames } }, select: { id: true, name: true } })).map((cls) => [cls.name, cls.id]))
+    : new Map<string, string>();
+  const enrollmentsToCreate = promotedStudents.map((student) => {
+    const targetId = targetClassesByName.get(student.targetName);
+    if (!targetId) throw new Error(`Impossible de créer la classe de transition ${student.targetName}.`);
+    return { userId: student.studentId, classId: targetId };
+  });
 
-  return { newYear, promoted, redoubling, leaving };
+  const recipientIds = [...new Set(transitionNotices.flatMap((notice) => notice.parentId ? [notice.userId, notice.parentId] : [notice.userId]))];
+  const preferences = recipientIds.length > 0 ? await db.notificationPreference.findMany({
+    where: { schoolId, userId: { in: recipientIds } },
+    select: { userId: true, inApp: true, mutedTypes: true },
+  }) : [];
+  const preferenceByUser = new Map(preferences.map((preference) => {
+    let mutedTypes: string[] = [];
+    try { mutedTypes = JSON.parse(preference.mutedTypes || '[]'); } catch { /* Préférence illisible : notification conservée. */ }
+    return [preference.userId, { inApp: preference.inApp, muted: mutedTypes.includes('SYSTEM') || mutedTypes.includes('*') }];
+  }));
+  const notificationRows: Array<{ schoolId: string; userId: string; senderId: string; title: string; message: string; type: string; priority: string; metadata: string; targetRole: string; targetClassId: string }> = [];
+  const addNotice = (userId: string, title: string, message: string) => {
+    const preference = preferenceByUser.get(userId);
+    if (preference && (!preference.inApp || preference.muted)) return;
+    notificationRows.push({
+      schoolId, userId, senderId: adminId, title, message, type: 'SYSTEM', priority: 'HIGH',
+      metadata: JSON.stringify({ logo: '/logo-gradeup.png' }), targetRole: 'ALL', targetClassId: '',
+    });
+  };
+  for (const notice of transitionNotices) {
+    addNotice(notice.userId, 'Résultat de fin d’année', `Votre situation pour ${newYear} : ${notice.label}.`);
+    if (notice.parentId) addNotice(notice.parentId, `Résultat : ${notice.fullName}`, `Situation de fin d’année de ${notice.fullName} (${newYear}) : ${notice.label}.`);
+  }
+
+  const currentYear = getCurrentAcademicYear();
+  const chunks = <T,>(rows: T[], size = 1000) => {
+    const result: T[][] = [];
+    for (let offset = 0; offset < rows.length; offset += size) result.push(rows.slice(offset, offset + size));
+    return result;
+  };
+  await db.$transaction(async (tx) => {
+    for (const ids of chunks(promotedStudents.map((student) => student.studentId))) {
+      await tx.enrolledClass.deleteMany({ where: { userId: { in: ids }, classId: { in: classes.map((cls) => cls.id) } } });
+    }
+    for (const rows of chunks(enrollmentsToCreate)) {
+      await tx.enrolledClass.createMany({ data: rows, skipDuplicates: true });
+    }
+    for (const ids of chunks(promotedStudents.map((student) => student.studentId))) {
+      await tx.user.updateMany({ where: { schoolId, id: { in: ids } }, data: { academicYear: newYear } });
+    }
+    for (const ids of chunks(redoublingIds)) {
+      await tx.user.updateMany({ where: { schoolId, id: { in: ids } }, data: { academicYear: newYear } });
+    }
+    for (const ids of chunks(leavingIds)) {
+      await tx.user.updateMany({ where: { schoolId, id: { in: ids } }, data: { academicYear: newYear, active: false } });
+    }
+    for (const rows of chunks(notificationRows)) {
+      await tx.notification.createMany({ data: rows });
+    }
+    await tx.schoolYear.upsert({
+      where: { schoolId_year: { schoolId, year: currentYear } },
+      create: { schoolId, year: currentYear, status: 'CLOSED', closedById: adminId, closedAt: new Date(), transitionData: { newYear, promoted, redoubling, leaving } },
+      update: { status: 'CLOSED', closedById: adminId, closedAt: new Date(), transitionData: { newYear, promoted, redoubling, leaving } },
+    });
+    await tx.schoolYear.upsert({
+      where: { schoolId_year: { schoolId, year: newYear } },
+      create: { schoolId, year: newYear, status: 'OPEN' },
+      update: { status: 'OPEN' },
+    });
+  }, { maxWait: 10_000, timeout: 180_000 });
+
+  return { newYear, promoted, redoubling, leaving, notificationsCreated: notificationRows.length };
 }
 
 async function applyTransition(
@@ -548,11 +589,12 @@ async function applyTransition(
   if (norm === 'promoted') {
     const next = getNextLevel(currentClass.level, currentClass.name, currentClass.cycle);
     if (next) {
-      let nextClass = await db.schoolClass.findFirst({ where: { schoolId, name: next.name, level: next.level, cycle: next.cycle } });
+      const nextName = classNameForTransition(next, currentClass.section, currentClass.option);
+      let nextClass = await db.schoolClass.findFirst({ where: { schoolId, name: nextName, level: next.level, cycle: next.cycle } });
       if (!nextClass) nextClass = await db.schoolClass.create({
         data: {
           schoolId,
-          name: next.name,
+          name: nextName,
           level: next.level,
           cycle: next.cycle,
           section: next.cycle === 'Humanites' ? currentClass.section : '',
@@ -620,26 +662,35 @@ function getNextLevel(level: string, name: string, cycle = ''): { name: string; 
   const currentIdx = levels.indexOf(level);
   if (currentIdx === -1) return null;
   if (level === 'Primaire') {
-    const currentNum = parseInt(name.replace(/[^0-9]/g, '')) || 1;
+    const currentNum = Number(name.trim().match(/^\d+/)?.[0] || 1);
     const nextNum = currentNum + 1;
-    if (nextNum > 6) return { name: '7ème', level: 'Secondaire', cycle: 'EB' };
-    return { name: `${nextNum}ème`, level: 'Primaire', cycle: 'Primaire' };
+    if (nextNum > 6) return { name: '7ème EB', level: 'Secondaire', cycle: 'EB' };
+    return { name: `${nextNum}ème primaire`, level: 'Primaire', cycle: 'Primaire' };
   }
   if (level === 'Secondaire') {
-    const currentNum = parseInt(name.replace(/[^0-9]/g, '')) || 1;
+    const currentNum = Number(name.trim().match(/^\d+/)?.[0] || 1);
     const normalizedCycle = cycle.toLowerCase();
     const isHumanites = normalizedCycle === 'humanites'
       || (!['eb', 'education de base'].includes(normalizedCycle) && !/\b(?:7|8)(?:e|ème|eme)?\b/i.test(name));
     if (isHumanites) {
       if (currentNum >= 4) return null;
-      const names: Record<number, string> = { 2: '2ème', 3: '3ème', 4: '4ème' };
+      const names: Record<number, string> = { 2: '2ème Humanités', 3: '3ème Humanités', 4: '4ème Humanités' };
       return { name: names[currentNum + 1] || `${currentNum + 1}ème`, level: 'Secondaire', cycle: 'Humanites' };
     }
-    if (currentNum >= 8) return { name: '1ère', level: 'Secondaire', cycle: 'Humanites' };
+    if (currentNum >= 8) return { name: '1ère Humanités', level: 'Secondaire', cycle: 'Humanites' };
     const nextNum = Math.max(7, currentNum + 1);
-    return { name: `${nextNum}ème`, level: 'Secondaire', cycle: 'EB' };
+    return { name: `${nextNum}ème EB`, level: 'Secondaire', cycle: 'EB' };
   }
   return { name: '1ère', level: 'Primaire', cycle: 'Primaire' };
+}
+
+function classNameForTransition(
+  next: { name: string; level: string; cycle: string },
+  section: string,
+  option: string
+) {
+  if (next.cycle !== 'Humanites' || !section) return next.name;
+  return `${next.name} — ${section}${option ? ` · ${option}` : ''}`;
 }
 
 function getNextAcademicYear(): string {

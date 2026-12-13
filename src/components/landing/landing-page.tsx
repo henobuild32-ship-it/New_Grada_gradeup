@@ -17,7 +17,7 @@ import { ContactSection } from './contact-section';
 import { FaqSection } from './faq-section';
 import { FinalCta } from './final-cta';
 
-export type LandingAction = 'login' | 'register-school' | 'register-user';
+export type LandingAction = 'entry' | 'create-choice' | 'login' | 'register-school' | 'register-user';
 
 /**
  * Page d'accueil GradeUp.
@@ -29,40 +29,28 @@ export function LandingPage({
 }: {
   onAction: (action: LandingAction) => void;
 }) {
-  const scrollToContact = () => {
-    const target = document.getElementById('tarifs');
-    if (!target) return;
-    const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    target.scrollIntoView({ behavior: prefersReduced ? 'auto' : 'smooth', block: 'start' });
-    target.setAttribute('tabindex', '-1');
-    target.focus({ preventScroll: true });
-  };
-
   return (
     <div className="flex min-h-dvh flex-col bg-background text-foreground">
       <a href="#contenu" className="skip-link">
         Aller au contenu
       </a>
 
-      <SiteHeader onLogin={() => onAction('login')} onDemo={scrollToContact} />
+      <SiteHeader onOpenApp={() => onAction('entry')} />
 
       <main id="contenu" className="flex-1">
-        <Hero
-          onCreate={() => onAction('register-school')}
-          onJoin={() => onAction('register-user')}
-        />
+        <Hero onOpenApp={() => onAction('entry')} />
         <TrustBar />
         <ProblemSolution />
         <FeaturesBento />
         <GradieSection />
-        <ProfilesTabs onRegister={() => onAction('register-user')} />
+        <ProfilesTabs />
         <StepsSection />
         <PwaSection />
         <SecuritySection />
         <TestimonialsSection />
         <ContactSection />
         <FaqSection />
-        <FinalCta onCreate={() => onAction('register-school')} onLogin={() => onAction('login')} />
+        <FinalCta onOpenApp={() => onAction('entry')} />
       </main>
 
       <SiteFooter />

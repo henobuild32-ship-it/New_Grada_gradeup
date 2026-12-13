@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React from 'react';
 import {
   ArrowRight,
   Bell,
@@ -153,8 +153,9 @@ export function SectionHeading({
 /* -------------------------------------------------------------------------- */
 
 /**
- * Apparition douce (opacité + translation 8 px, 400 ms).
- * Désactivée si `prefers-reduced-motion` est actif — aucun library externe.
+ * Apparition douce en CSS. Le contenu reste visible si JavaScript ou
+ * IntersectionObserver ne se déclenche pas, et le mouvement est réduit
+ * lorsque le navigateur le demande.
  */
 export function Reveal({
   children,
@@ -167,46 +168,12 @@ export function Reveal({
   className?: string;
   as?: keyof React.JSX.IntrinsicElements;
 }) {
-  const ref = useRef<HTMLElement | null>(null);
-  const [visible, setVisible] = useState(false);
-
-  useEffect(() => {
-    const node = ref.current;
-    if (!node) return;
-
-    // Mouvement réduit : neutralisé en CSS (motion-reduce:*), pas besoin d'état.
-    // Navigateur sans IntersectionObserver : on rend le bloc visible en direct.
-    if (!('IntersectionObserver' in window)) {
-      node.style.opacity = '1';
-      node.style.transform = 'none';
-      return;
-    }
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((entry) => {
-          if (entry.isIntersecting) {
-            setVisible(true);
-            observer.disconnect();
-          }
-        });
-      },
-      { rootMargin: '0px 0px -8% 0px', threshold: 0.08 },
-    );
-
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, []);
-
   const Component = Tag as React.ElementType;
 
   return (
     <Component
-      ref={ref as never}
-      style={{ transitionDelay: visible ? `${delay}ms` : '0ms' }}
-      className={`transition-[opacity,transform] duration-[400ms] ease-out motion-reduce:transition-none motion-reduce:translate-y-0 motion-reduce:opacity-100 ${
-        visible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'
-      } ${className}`}
+      style={{ animationDelay: `${delay}ms` }}
+      className={`motion-safe:animate-fade-in motion-reduce:animate-none ${className}`}
     >
       {children}
     </Component>

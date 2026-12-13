@@ -39,7 +39,7 @@ export async function sendPushNotification(
     const pushPayload = JSON.stringify({
       title: payload.title,
       body: payload.body,
-      icon: payload.icon || '/logo-gradeup.png',
+      icon: payload.icon || '/logo-gradeup-mark.png',
       data: {
         url: payload.url || '/',
       },

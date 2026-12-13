@@ -165,7 +165,7 @@ export default function TeacherNotifications() {
               >
                 <CardContent className="p-4 flex items-start gap-3.5">
                   <div className={`p-2.5 rounded-xl shrink-0 ${notif.read ? 'bg-muted' : 'bg-blue-100 dark:bg-blue-900/40'}`}>
-                    <Image src="/logo-gradeup.png" alt="GradeUp" width={28} height={28} className="size-7 object-contain" />
+                    <Image src="/logo-gradeup-mark.png" alt="GradeUp" width={28} height={28} className="size-7 rounded object-cover" />
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className="flex items-start justify-between gap-2">

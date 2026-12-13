@@ -7,6 +7,12 @@ import { parseOrThrow, paymentSchema } from '@/lib/validation/entities';
 import { assignReceiptNumber } from '@/lib/business/rules';
 
 const STUDENT_CARD_PAYMENT_LABEL = 'Carte scolaire';
+const IDEMPOTENCY_KEY_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function withoutIdempotencyKey<T extends { idempotencyKey?: string | null }>(payment: T) {
+  const { idempotencyKey: _idempotencyKey, ...publicPayment } = payment;
+  return publicPayment;
+}
 
 export async function GET(request: NextRequest) {
   try {
@@ -72,11 +78,11 @@ export async function GET(request: NextRequest) {
     // GET is read-only: overdue is derived from age and never mutates rows or
     // emits notifications. A scheduled job can persist reminders separately.
     return NextResponse.json({
-      payments: payments.map((payment) =>
+      payments: payments.map((payment) => withoutIdempotencyKey(
         payment.status === 'pending' && payment.createdAt < cutoff
           ? { ...payment, status: 'late' }
           : payment
-      ),
+      )),
     });
   } catch (err: unknown) {
     if (err instanceof AuthError) {
@@ -97,6 +103,10 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const parsed = parseOrThrow(paymentSchema, body);
     const schoolId = auth.schoolId; // forcé : jamais depuis le corps
+    const idempotencyKey = request.headers.get('x-idempotency-key');
+    if (idempotencyKey && !IDEMPOTENCY_KEY_PATTERN.test(idempotencyKey)) {
+      throw new ApiError('Clé de synchronisation invalide.', 400, 'INVALID_IDEMPOTENCY_KEY');
+    }
 
     // Vérifier que l'élève appartient à l'école.
     const student = await db.user.findUnique({
@@ -105,6 +115,22 @@ export async function POST(request: NextRequest) {
     });
     if (!student || student.role !== 'STUDENT' || !student.active || student.deletedAt || student.schoolId !== schoolId) {
       throw new ApiError('Élève introuvable dans votre établissement.', 404, 'STUDENT_NOT_FOUND');
+    }
+
+    // Une reprise réseau après perte de réponse renvoie le reçu initial au lieu
+    // de créer un deuxième paiement. La clé est unique par établissement.
+    if (idempotencyKey) {
+      const existing = await db.payment.findFirst({ where: { schoolId, idempotencyKey, deletedAt: null } });
+      if (existing) {
+        const sameRequest = existing.studentId === parsed.studentId &&
+          existing.amount === parsed.amount &&
+          existing.status === (parsed.status || 'pending') &&
+          existing.month === (parsed.month || '') &&
+          existing.method === (parsed.method || 'cash') &&
+          (!parsed.currency || existing.currency === parsed.currency);
+        if (!sameRequest) throw new ApiError('Cette clé a déjà servi pour un autre paiement.', 409, 'IDEMPOTENCY_KEY_REUSED');
+        return NextResponse.json({ payment: withoutIdempotencyKey(existing) }, { status: 200 });
+      }
     }
 
     const school = await db.school.findUnique({ where: { id: schoolId }, select: { currency: true, studentCardPriceCdf: true } });
@@ -144,6 +170,7 @@ export async function POST(request: NextRequest) {
     let payment: (Awaited<ReturnType<typeof db.payment.create>> & {
       student: { id: string; fullName: string; parentId: string | null };
     }) | null = null;
+    let replayed = false;
     let receiptNumber = '';
     for (let attempt = 0; attempt < 5 && !payment; attempt++) {
       receiptNumber = await assignReceiptNumber(schoolId);
@@ -160,6 +187,7 @@ export async function POST(request: NextRequest) {
               currency,
               receiptNumber,
               academicYear: parsed.academicYear || '',
+              idempotencyKey: idempotencyKey || null,
             },
             include: {
               student: { select: { id: true, fullName: true, parentId: true } },
@@ -182,10 +210,22 @@ export async function POST(request: NextRequest) {
         });
       } catch (error) {
         const uniqueCollision = typeof error === 'object' && error !== null && 'code' in error && (error as { code?: unknown }).code === 'P2002';
+        if (uniqueCollision && idempotencyKey) {
+          const existing = await db.payment.findFirst({ where: { schoolId, idempotencyKey, deletedAt: null }, include: { student: { select: { id: true, fullName: true, parentId: true } } } });
+          if (existing) {
+            const sameRequest = existing.studentId === parsed.studentId && existing.amount === parsed.amount && existing.status === (parsed.status || 'pending') && existing.month === (parsed.month || '') && existing.method === (parsed.method || 'cash') && existing.currency === currency;
+            if (!sameRequest) throw new ApiError('Cette clé a déjà servi pour un autre paiement.', 409, 'IDEMPOTENCY_KEY_REUSED');
+            payment = existing;
+            replayed = true;
+            break;
+          }
+        }
         if (!uniqueCollision || attempt === 4) throw error;
       }
     }
     if (!payment) throw new ApiError('Impossible d’attribuer un reçu unique. Réessayez.', 503, 'RECEIPT_NUMBER_UNAVAILABLE');
+
+    if (replayed) return NextResponse.json({ payment: withoutIdempotencyKey(payment) }, { status: 200 });
 
     // Audit (paiement = action sensible).
     await auditFromRequest(request, {
@@ -239,7 +279,7 @@ export async function POST(request: NextRequest) {
       console.error('[Payment] Notification setup error:', e);
     }
 
-    return NextResponse.json({ payment }, { status: 201 });
+    return NextResponse.json({ payment: withoutIdempotencyKey(payment) }, { status: 201 });
   } catch (err: unknown) {
     return handleApiError(err);
   }

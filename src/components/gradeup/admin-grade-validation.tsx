@@ -13,21 +13,49 @@ export default function AdminGradeValidation() {
   const user = useAppStore((state) => state.user);
   const [grades, setGrades] = useState<GradeInfo[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!user?.schoolId) return;
     setLoading(true);
     try {
-      const response = await fetch(`/api/grades?schoolId=${user.schoolId}`);
+      const response = await fetch(`/api/grades?schoolId=${user.schoolId}&status=SUBMITTED&limit=200`);
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'Erreur de chargement');
-      setGrades((data.grades || []).filter((grade: GradeInfo) => grade.status === 'SUBMITTED'));
+      setGrades(data.grades || []);
+      setHasMore(Boolean(data.pagination?.hasMore));
+      setNextCursor(data.pagination?.nextCursor || null);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Erreur de chargement');
     } finally {
       setLoading(false);
     }
   }, [user?.schoolId]);
+
+  const loadMore = async () => {
+    if (!user?.schoolId || !nextCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const params = new URLSearchParams({
+        schoolId: user.schoolId,
+        status: 'SUBMITTED',
+        limit: '200',
+        cursor: nextCursor,
+      });
+      const response = await fetch(`/api/grades?${params.toString()}`);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Erreur de chargement');
+      setGrades((current) => [...current, ...(data.grades || [])]);
+      setHasMore(Boolean(data.pagination?.hasMore));
+      setNextCursor(data.pagination?.nextCursor || null);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Erreur de chargement');
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   useEffect(() => { load(); }, [load]);
 
@@ -67,6 +95,13 @@ export default function AdminGradeValidation() {
               <div className="flex items-center gap-2"><Badge variant="outline">SUBMITTED</Badge><Button onClick={() => validate(grade.id)}><CheckCircle2 className="mr-2 h-4 w-4" />Valider</Button></div>
             </div>
           ))}
+          {!loading && hasMore && (
+            <div className="flex justify-center pt-2">
+              <Button variant="outline" onClick={loadMore} disabled={loadingMore}>
+                {loadingMore ? 'Chargement…' : 'Charger les notes suivantes'}
+              </Button>
+            </div>
+          )}
         </CardContent>
       </Card>
     </div>

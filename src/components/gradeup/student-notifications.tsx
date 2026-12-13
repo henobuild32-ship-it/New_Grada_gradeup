@@ -124,7 +124,7 @@ export default function StudentNotifications() {
               >
                 <CardContent className="flex items-start gap-4">
                   <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${notif.read ? 'bg-muted' : 'bg-gradient-to-br from-blue-400 to-blue-600 shadow-sm shadow-blue-500/25'}`}>
-                    <Image src="/logo-gradeup.png" alt="GradeUp" width={28} height={28} className="size-7 object-contain" />
+                    <Image src="/logo-gradeup-mark.png" alt="GradeUp" width={28} height={28} className="size-7 rounded object-cover" />
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className="flex items-start justify-between gap-2">

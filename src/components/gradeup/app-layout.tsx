@@ -46,7 +46,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { useTheme } from 'next-themes';
+import { useTheme } from '@/components/gradeup/theme-provider';
 import CommandPalette from './command-palette';
 import { toast } from 'sonner';
 import { subscribeToNotifications } from '@/services/notifications/notificationListener';
@@ -103,7 +103,7 @@ function SidebarContent({
       <div className="flex flex-col h-full bg-gradient-to-b from-sidebar via-sidebar to-sidebar/95 text-sidebar-foreground shadow-lg shadow-black/10">
         {/* Brand - Collapsed */}
         <div className="flex flex-col items-center justify-center h-16 px-2 gap-1.5 shrink-0">
-          <Image src="/logo-mark.svg" alt="GradeUp" width={36} height={36} priority className="w-9 h-9 drop-shadow-md" />
+          <Image src="/logo-gradeup-mark.png" alt="GradeUp" width={36} height={36} priority className="w-9 h-9 rounded-lg object-cover drop-shadow-md" />
           <div className="gradient-accent-line w-7" />
         </div>
 
@@ -166,7 +166,7 @@ function SidebarContent({
       {/* Brand - Expanded */}
       <div className="flex flex-col items-start gap-1.5 h-16 px-4 shrink-0 justify-center">
         <div className="flex items-center gap-3 w-full">
-          <Image src="/logo-mark.svg" alt="GradeUp" width={36} height={36} className="w-9 h-9 drop-shadow-md shrink-0" />
+          <Image src="/logo-gradeup-mark.png" alt="GradeUp" width={36} height={36} className="w-9 h-9 shrink-0 rounded-lg object-cover drop-shadow-md" />
           <div className="flex flex-col min-w-0 flex-1">
             <span className="text-base font-bold tracking-tight text-sidebar-foreground">GradeUp</span>
             <span className="text-[10px] text-sidebar-foreground/50 truncate">
@@ -343,9 +343,10 @@ export default function AppLayout({ children }: AppLayoutProps) {
 
     const initialFetch = window.setTimeout(() => { void fetchUnreadNotifications(); }, 0);
 
-    // Register background PWA Web Push + welcome notification on every login
-    if (typeof window !== 'undefined' && window.location.protocol === 'https:') {
-      registerPushNotifications(user.id);
+    // Re-register an already-authorized device only. Permission is requested
+    // from the visible button, where the browser can associate it with a click.
+    if (typeof window !== 'undefined' && window.isSecureContext && 'Notification' in window && Notification.permission === 'granted') {
+      void registerPushNotifications(user.id);
     }
 
     // Subscribe to SSE stream
@@ -360,7 +361,7 @@ export default function AppLayout({ children }: AppLayoutProps) {
         // Show premium animated toast with Sonner
         toast(notif.title || 'Notification GradeUp', {
           description: notif.message,
-          icon: <Image src="/logo-gradeup.png" alt="GradeUp" width={28} height={28} className="rounded-md object-contain" />,
+          icon: <Image src="/logo-gradeup-mark.png" alt="GradeUp" width={28} height={28} className="rounded-md object-cover" />,
           duration: 6000,
           className: 'bg-card border border-border shadow-2xl rounded-xl p-4',
         });
@@ -402,8 +403,17 @@ export default function AppLayout({ children }: AppLayoutProps) {
       }
     };
     fetchUnread();
-    const interval = setInterval(fetchUnread, 15000);
-    return () => clearInterval(interval);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void fetchUnread();
+    }, 60_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void fetchUnread();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [user]);
 
   const isAiPage = ['admin-ai', 'teacher-ai', 'student-ai', 'parent-ai'].includes(currentPage);
@@ -510,7 +520,7 @@ export default function AppLayout({ children }: AppLayoutProps) {
             <div className="flex items-center justify-between w-full relative h-full">
               {/* Left Side: compact brand */}
               <div className="flex items-center gap-2 min-w-0 z-10">
-                <Image src="/logo-mark.svg" alt="" width={24} height={24} className="w-6 h-6 shrink-0" priority />
+                <Image src="/logo-gradeup-mark.png" alt="" width={24} height={24} className="w-6 h-6 shrink-0 rounded-md object-cover" priority />
                 <h2 className="max-w-[40vw] truncate text-sm font-semibold text-foreground tracking-tight select-none">
                   {PAGE_TITLES[currentPage] || 'GradeUp'}
                 </h2>
@@ -767,14 +777,14 @@ export default function AppLayout({ children }: AppLayoutProps) {
         {/* ✅ Main content: overflow-y-auto pour le scroll, min-h-0 pour flexibilité */}
         <main 
           ref={mainScrollRef}
-          className={`flex-1 overflow-x-hidden min-h-0 overscroll-contain ${isAiPage ? 'flex flex-col overflow-y-hidden' : 'overflow-y-auto'} ${isMobile ? 'pb-[calc(4.5rem+env(safe-area-inset-bottom))]' : ''}`}
+          className={`min-w-0 w-full max-w-full flex-1 overflow-x-hidden min-h-0 overscroll-contain ${isAiPage ? 'flex flex-col overflow-y-hidden' : 'overflow-y-auto'} ${isMobile ? 'pb-[calc(4.5rem+env(safe-area-inset-bottom))]' : ''}`}
           onTouchStart={onTouchStart}
           onTouchMove={onTouchMove}
           onTouchEnd={onTouchEnd}
           style={{ WebkitOverflowScrolling: 'touch' } as React.CSSProperties}
         >
           {/* ✅ Conteneur de page: flex-1 min-h-0 pour que les enfants puissent scroller */}
-          <div className={`${isAiPage ? 'flex flex-1 min-h-0 flex-col overflow-hidden' : 'p-3 sm:p-4 lg:p-6'} animate-fade-in`} key={currentPage}>
+          <div className={`min-w-0 w-full max-w-full ${isAiPage ? 'flex flex-1 min-h-0 flex-col overflow-hidden' : 'p-3 sm:p-4 lg:p-6'} animate-fade-in`} key={currentPage}>
             {user.role !== 'LECTEUR' && <NotificationPermissionBanner />}
             {children}
           </div>

@@ -248,7 +248,7 @@ export async function createAnnouncementNotifications(input: AnnouncementNotific
     : input.content;
   const metadata = JSON.stringify({
     announcementId: input.announcementId,
-    logo: '/logo-gradeup.png',
+    logo: '/logo-gradeup-mark.png',
     url: '/announcements',
     category: input.category,
   });

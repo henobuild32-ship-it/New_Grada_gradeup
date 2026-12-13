@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from "next";
-import { ThemeProvider } from "next-themes";
+import { ThemeProvider } from "@/components/gradeup/theme-provider";
 import "./globals.css";
 import { Toaster } from "@/components/ui/toaster";
 import { Toaster as SonnerToaster } from "@/components/ui/sonner";
@@ -20,8 +20,7 @@ export const viewport: Viewport = {
   themeColor: "#3b82f6",
   width: "device-width",
   initialScale: 1,
-  // Pas de zoom iOS involontaire sur les inputs (combiné au 16 px de globals.css)
-  maximumScale: 1,
+  // Garder le zoom accessible ; les champs en 16 px évitent déjà le zoom iOS automatique.
   viewportFit: "cover",
 };
 
@@ -36,20 +35,20 @@ export const metadata: Metadata = {
     title: 'GradeUp – Plateforme Scolaire Intelligente',
     description: 'Gestion scolaire, notes, présences et bulletins dans une seule application.',
     siteName: 'GradeUp',
-    images: [{ url: '/logo-gradeup.png', width: 512, height: 512, alt: 'Logo GradeUp' }],
+    images: [{ url: '/logo-gradeup-full.png', width: 552, height: 555, alt: 'Logo GradeUp' }],
   },
   twitter: {
     card: 'summary_large_image',
     title: 'GradeUp – Plateforme Scolaire Intelligente',
     description: 'Gestion scolaire, notes, présences et bulletins.',
-    images: ['/logo-gradeup.png'],
+    images: ['/logo-gradeup-full.png'],
   },
   authors: [{ name: "Axion Labs Technologies" }],
   icons: {
     icon: [
       { url: "/favicon-32.png", sizes: "32x32", type: "image/png" },
       { url: "/favicon.png", sizes: "64x64", type: "image/png" },
-      { url: "/logo-mark.svg", type: "image/svg+xml" },
+      { url: "/logo-gradeup-mark.png", type: "image/png", sizes: "440x440" },
     ],
     apple: "/icon-192x192.png",
   },
@@ -66,7 +65,7 @@ export default function RootLayout({
       <body
         className={`${geistSans.variable} ${geistMono.variable} antialiased bg-background text-foreground`}
       >
-        <ThemeProvider attribute="class" defaultTheme="light" enableSystem disableTransitionOnChange>
+        <ThemeProvider>
           {children}
           <PWAUpdateManager />
           <OfflineSyncManager />

@@ -116,7 +116,7 @@ async function alertConfidentialAdmins(schoolId: string, title: string, message:
     message,
     type: 'SYSTEM',
     priority: 'HIGH',
-    metadata: { logo: '/logo-gradeup.png' },
+    metadata: { logo: '/logo-gradeup-mark.png' },
   })));
 }
 
@@ -403,7 +403,7 @@ export async function POST(request: NextRequest) {
           message: `${cleanFullName} a rejoint l’école avec le rôle ${role === 'LECTEUR' ? 'Lecteur' : 'Caissier(ère)'}.`,
           type: 'SYSTEM',
           priority: 'NORMAL',
-          metadata: { logo: '/logo-gradeup.png', role, userId: result.user.id },
+          metadata: { logo: '/logo-gradeup-mark.png', role, userId: result.user.id },
         }), ...(result.total === 2 ? [notifyUser({
           schoolId: school.id,
           senderId: result.user.id,
@@ -413,7 +413,7 @@ export async function POST(request: NextRequest) {
           message: `La limite de deux comptes est atteinte pour le rôle ${role === 'LECTEUR' ? 'Lecteur' : 'Caissier(ère)'}. Réinitialisez le code pour libérer les places.`,
           type: 'SYSTEM',
           priority: 'HIGH',
-          metadata: { logo: '/logo-gradeup.png', role },
+          metadata: { logo: '/logo-gradeup-mark.png', role },
         })] : [])]);
         await Promise.allSettled(notices);
         return response;

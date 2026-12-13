@@ -18,7 +18,7 @@
 ┌──────────────▼────────────────────┐
 │  OUTBOX (table Dexie 'outbox')    │  ← FIFO, backoff, erreurs permanentes
 └──────────────┬────────────────────┘
-               │ flushOutbox() (trigger : online, tick 30 s, ouverture, BGSync)
+               │ flushOutbox() (trigger : online, action, tick 5 min, ouverture, BGSync)
 ┌──────────────▼────────────────────┐
 │  POST /api/sync/push (batch)      │  ← idempotence (SyncOperation), allowlist
 └──────────────┬────────────────────┘
@@ -108,11 +108,18 @@ Routes rejouables (allowlist `src/app/api/sync/push/route.ts`) :
 > socle (`offline-sync.ts` délègue désormais à l'outbox Dexie).
 
 ### `GET /api/sync/pull?since=<ISO|epoch>` (delta)
-- Retourne `{ cursor, entities, counts }` : enregistrements modifiés depuis
-  `since`, **par entité**, bornés à 500 lignes/entité. Le curseur est global;
-  il n'existe pas encore de continuation par entité. Une entité dépassant cette
-  limite peut donc perdre des lignes dans un delta. Cette pagination est un
-  bloqueur avant la validation du scénario offline complet.
+- Les pages contiennent jusqu'à 2 000 lignes par entité, triées de façon
+  déterministe. La première réponse fixe un instantané (`cursor`), et les pages
+  suivantes gardent cette borne haute pour éviter les décalages si de nouvelles
+  données arrivent pendant un téléchargement long.
+- Pour `ADMIN`, la première réponse indique les entités qui ont encore des
+  lignes; les pages suivantes ne relisent que l'entité concernée
+  (`entity` + `offset`). Le client les charge avec au plus quatre requêtes
+  parallèles. Pour les autres rôles, la réponse compacte reste filtrée selon
+  leur périmètre.
+- Le curseur local est enregistré seulement après réception et application de
+  toutes les pages. En cas d'échec, la synchro peut reprendre depuis l'ancien
+  curseur sans perdre les lignes déjà appliquées (upsert local).
 - **Filtrage par rôle et établissement** :
   - `ADMIN` : toute l'école.
   - `TEACHER` : ses classes/cours/notes devoirs, users STUDENT/TEACHER.
@@ -141,9 +148,8 @@ un scénario de test dédié.
 
 ## 6. Opérations sensibles = ONLINE-ONLY
 
-Interdites via le chemin outbox :
+Toujours interdites via le chemin outbox :
 
-- **Paiements** : création (`payments:create`).
 - **Publication officielle de bulletins** : `bulletins:update`,
   `reportCards:update` (validation/publication).
 - **Clôture d'année** : absente de l'allowlist push; le client doit encore
@@ -151,16 +157,11 @@ Interdites via le chemin outbox :
 - **Suppression d'utilisateurs** : `users:delete`.
 - **Modification de rôles** : `users:update`.
 
-**Exception — reçu de caisse hors ligne** : un admin peut saisir un reçu hors
-ligne ; il est stocké en **« brouillon local à confirmer »** (statut local
-`pending`, endpoint refusé par le serveur tant qu'il n'est pas en ligne) et reçoit sa
-**numérotation définitive attribuée par le serveur** au moment de la
-synchronisation. La numérotation n'est jamais générée côté client.
-
-> Pour l'instant, la création de paiements n'est pas dans l'allowlist push :
-> la tentative est bloquée par le garde online-only du push, ce qui force
-> la saisie en ligne. Le brouillon de reçu sera câblé dans la Phase 6
-> (paiements) sur cette même base.
+**Paiements de caisse hors ligne** : le caissier peut conserver un brouillon local
+lié à son compte. Il est envoyé au retour du réseau via l'allowlist `/api/payments`
+et reçoit un reçu attribué par le serveur. Une clé d'idempotence unique par école
+rend les reprises sûres après une réponse réseau perdue. Un brouillon n'est jamais
+compté comme payé avant confirmation serveur.
 
 ## 7. UI de synchronisation
 
@@ -171,7 +172,8 @@ synchronisation. La numérotation n'est jamais générée côté client.
   liste des actions en attente (statut, tentatives, erreur), boutons
   **Réessayer** / **Annuler**, **Synchroniser**, quota de stockage,
   **Purger les données anciennes**, **Vider le cache local**,
-  « Oublier toutes les actions ».
+  « Oublier toutes les actions ». Le quota indiqué est une estimation gérée par
+  le navigateur pour le stockage local GradeUp sur cet appareil.
 - **Badge par élément** : les records non synchronisés portent
   `syncStatus !== 'synced'` (les composants peuvent afficher un badge
   « En attente » sur la carte concernée).
@@ -184,7 +186,7 @@ synchronisation. La numérotation n'est jamais générée côté client.
 |---|---|---|
 | App shell + assets (precache) | Precache | `precache-v2` |
 | Pages (navigations) | NetworkFirst + fallback `/offline` | `gradeup-pages-cache` |
-| API GET (lecture) | NetworkFirst (4 s) | `gradeup-api-cache` |
+| API (toutes méthodes) | NetworkOnly | pas de cache HTTP privé ; cache d'écran par compte dans IndexedDB |
 | API POST/PUT/DELETE | NetworkOnly (jamais caché) | — |
 | Fichiers lourds (PDF, uploads) | **CacheFirst** (cache à la demande) | `gradeup-files-cache` |
 | Images | StaleWhileRevalidate, 200 entrées / 14 j | `gradeup-images-cache` |

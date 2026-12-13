@@ -20,6 +20,7 @@ interface PushMutation {
   recordId: string;
   payload: Record<string, unknown>;
   schoolId: string;
+  userId?: string;
   clientUpdatedAt: number;
   endpoint: string;
   method: 'POST' | 'PUT' | 'DELETE';
@@ -32,6 +33,7 @@ interface PushMutation {
  */
 const ALLOWED: Array<{ pattern: RegExp; methods: string[] }> = [
   { pattern: /^\/api\/attendance\/batch$/, methods: ['POST'] },
+  { pattern: /^\/api\/payments$/, methods: ['POST'] },
   { pattern: /^\/api\/grades$/, methods: ['POST'] },
   { pattern: /^\/api\/grades\/[^/]+$/, methods: ['PUT', 'DELETE'] },
   { pattern: /^\/api\/homework$/, methods: ['POST'] },
@@ -93,6 +95,11 @@ export async function POST(request: NextRequest) {
         !mutation.payload || typeof mutation.payload !== 'object' || Array.isArray(mutation.payload)
       ) {
         results.push({ clientMutationId: typeof clientMutationId === 'string' ? clientMutationId : '', ok: false, status: 400, error: 'Mutation invalide ou établissement non autorisé' });
+        continue;
+      }
+
+      if (mutation.userId && mutation.userId !== auth.userId) {
+        results.push({ clientMutationId, ok: false, status: 403, error: 'Ce brouillon appartient à un autre compte.' });
         continue;
       }
 
@@ -175,7 +182,7 @@ export async function POST(request: NextRequest) {
           clientMutationId,
           ok: response.ok,
           status: response.status,
-          id: (parsed as { id?: string })?.id,
+          id: (parsed as { id?: string; payment?: { id?: string } })?.id ?? (parsed as { payment?: { id?: string } })?.payment?.id,
           error: response.ok ? undefined : ((parsed as { error?: string })?.error || `HTTP ${response.status}`),
         });
       } catch (relayError) {

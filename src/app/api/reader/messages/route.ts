@@ -85,7 +85,7 @@ export async function POST(request: NextRequest) {
       message: parsed.data.content.slice(0, 120),
       type: 'MESSAGE',
       priority: 'HIGH',
-      metadata: { messageId: message.id, logo: '/logo-gradeup.png' },
+      metadata: { messageId: message.id, logo: '/logo-gradeup-mark.png' },
     }).catch(() => undefined);
 
     return NextResponse.json({ message }, { status: 201 });

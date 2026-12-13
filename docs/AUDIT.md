@@ -37,7 +37,7 @@ Les états sont estimés depuis le code, pas certifiés par parcours runtime. L�
 | Horaires | admin-schedules.tsx, /api/schedules/** | CRUD, duplication, créneaux | API réelle | partiel | grille mobile non validée | lectures élève/professeur local-first; API GET classe-scopée | conflits et publication — P1 |
 | Calendrier/périodes | admin-school-calendar.tsx, /api/school-years, /api/periods, /api/academic-closures | années, périodes, fenêtres de saisie | API réelle | partiel | à vérifier | cache écran non prouvé | verrouillage métier à éprouver — P1 |
 | Configuration école | admin-config.tsx, /api/config, /api/schools/[id] | identité, devise, paramètres | API réelle | partiel | formulaires larges à vérifier | non câblé | cohérence USD/CDF — P1 |
-| Finances/frais | admin-payments.tsx, tuition-tracking.tsx, cashier-caisse.tsx, /api/payments/**, /api/fees/**, /api/tuition | encaissements, reçus, échéances | API réelle | partiel | formulaires/tableaux à vérifier | paiement online-only attendu ; brouillon offline non établi | reçu, solde parent et exports — P0/P1 |
+| Finances/frais | admin-payments.tsx, tuition-tracking.tsx, cashier-caisse.tsx, /api/payments/**, /api/fees/**, /api/tuition | encaissements, reçus, échéances | API réelle | partiel | caisse mobile-first ; brouillons hors ligne liés au compte et reprise idempotente | reçu, solde parent et exports — P0/P1 |
 | Cartes | admin-cards.tsx, /api/users/cards, /api/carte/** | génération, aperçu, impression | API réelle | partiel | impression mobile à tester | téléchargement offline non prouvé | QA PDF/planche — P2 |
 | Cotation/coefficient | admin-cotation-rules.tsx, admin-coefficients.tsx, /api/grading-rules, /api/subject-rules, /api/coefficients | règles et coefficients | API réelle | partiel | tableaux à vérifier | non synchronisé à l’écran | systèmes de cotation à unifier — P1 |
 | Validation notes | admin-grade-validation.tsx, /api/grades/** | valider, verrouiller | API réelle | partiel | à vérifier | écritures sous conditions | droits et notifications — P0/P1 (les « Demandes de notes » ont été supprimées : modification directe autorisée) |
@@ -80,7 +80,7 @@ Les états sont estimés depuis le code, pas certifiés par parcours runtime. L�
 |---|---|---|---|---|---|---|
 | Dashboard multi-enfant | parent-dashboard.tsx, /api/parent/children, /api/stats/** | sélectionner et consulter | réel | partiel | cache réactif non garanti | enfant actif/agrégation — P1 |
 | Notes/bulletins | parent-grades.tsx, parent-bulletins.tsx, /api/grades, /api/report-cards | lire, imprimer/partager | ReportCard réel | partiel | tableaux/PDF/cache à tester | parentId et statut publié doivent être imposés serveur — P0 |
-| Paiements | parent-payments.tsx, /api/payments/**, /api/fees/** | solde, reçus, paiement | réel | partiel | lecture parent locale intégrée; paiement online-only et lecture appareil à valider | reçus, solde par enfant, devise — P0/P1 |
+| Paiements | parent-payments.tsx, /api/payments/**, /api/fees/** | solde, reçus, paiement | réel | partiel | lecture parent locale intégrée ; écriture par la caisse avec brouillon offline idempotent | reçus, solde par enfant, devise — P0/P1 |
 | Présence/justifications | parent-dashboard.tsx (onglet Absences/Présence), parent-presence.tsx, /api/absence-justifications/**, /api/attendance/** | consulter, justifier | API présente | accessible depuis le tableau de bord ; offline non établi | panneau parent présent, route dédiée absente | vérifier isolation enfant et revoir l’exposition de la géolocalisation précise — P0/P1 |
 | IA/notifications | parent-ai.tsx, parent-notifications.tsx, /api/ai/**, /api/notifications/** | chat, lire | réel | partiel | IA online-only, sync partielle | isolation multi-enfant/canaux — P1 |
 | Partagés | library, meetings, chat, profil, aide, sync-center | utiliser modules communs | API selon module | partiel | non testé | règles de communication et accès — P1 |
@@ -89,7 +89,7 @@ Les états sont estimés depuis le code, pas certifiés par parcours runtime. L�
 
 | Module | Fichiers | Actions | API/données | États/mobile/offline | Problèmes / priorité |
 |---|---|---|---|---|---|
-| Caisse | cashier-caisse.tsx, /api/payments/**, /api/fees/** | saisir versement, consulter caisse | réel | partiel, mobile/offline à tester ; paiement sensible online-only attendu | rôle absent du brief, séparer et tester ses droits — P0/P1 |
+| Caisse | cashier-caisse.tsx, /api/payments/**, /api/fees/** | saisir versement, consulter caisse | réel | interface mobile-first, recherche/historique en cache et brouillons hors ligne avec reprise automatique | recette API multi-compte/appareil encore nécessaire — P0/P1 |
 | Profil/aide | profile-page.tsx, help-page.tsx | profil, aide | partagé | à vérifier | droits caissier — P1 |
 
 ## Modules transversaux

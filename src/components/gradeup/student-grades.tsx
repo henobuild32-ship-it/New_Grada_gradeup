@@ -27,28 +27,34 @@ function extractGrades(data: unknown): Record<string, unknown>[] {
 export default function StudentGrades() {
   const user = useAppStore((s) => s.user);
   const [trimester, setTrimester] = useState('P1');
+  // Ordre RDC : P1 → P2 → 1er semestre → P3 → P4 → 2e semestre (pas de 3e trimestre).
   const gradeViews = [
-    { key: 'P1', label: 'Première période', title: 'Première période' },
-    { key: 'P2', label: 'Deuxième période', title: 'Deuxième période' },
-    { key: 'P3', label: 'Troisième période', title: 'Troisième période' },
-    { key: '1', label: 'Premier trimestre', title: 'Premier trimestre' },
-    { key: 'P4', label: 'Quatrième période', title: 'Quatrième période' },
-    { key: '2', label: 'Deuxième trimestre', title: 'Deuxième trimestre' },
-    { key: '3', label: 'Troisième trimestre', title: 'Troisième trimestre' },
+    { key: 'P1', label: '1ère période', title: '1ère période' },
+    { key: 'P2', label: '2ème période', title: '2ème période' },
+    { key: 'S1', label: '1er semestre', title: '1er semestre' },
+    { key: 'P3', label: '3ème période', title: '3ème période' },
+    { key: 'P4', label: '4ème période', title: '4ème période' },
+    { key: 'S2', label: '2ème semestre', title: '2ème semestre' },
   ];
   const selectedGradeView = gradeViews.find((view) => view.key === trimester) ?? gradeViews[0];
   const gradeFilter = useCallback(
     (record: LocalRecord) => {
       const grade = record as LocalGrade;
       if (grade.studentId !== user?.id) return false;
-      if (trimester === '1') return ['1', 'P1', 'P2', 'EX1'].includes(grade.trimester);
-      if (trimester === '2') return ['2', 'P3', 'P4', 'EX2'].includes(grade.trimester);
+      // Un semestre regroupe ses deux périodes + l'examen correspondant.
+      if (trimester === 'S1') return ['1', 'P1', 'P2', 'EX1'].includes(grade.trimester);
+      if (trimester === 'S2') return ['2', 'P3', 'P4', 'EX2'].includes(grade.trimester);
       return grade.trimester === trimester;
     },
     [trimester, user?.id]
   );
   const gradeQuery = user?.schoolId && user?.id
-    ? new URLSearchParams({ schoolId: user.schoolId, studentId: user.id, trimester }).toString()
+    ? new URLSearchParams({
+        schoolId: user.schoolId,
+        studentId: user.id,
+        // L'API connaît les trimestres 1/2 : un semestre est envoyé comme tel.
+        trimester: trimester === 'S1' ? '1' : trimester === 'S2' ? '2' : trimester,
+      }).toString()
     : null;
   const { data: grades, loading, refreshing, error, refresh } = useEntityListState<LocalGrade>(
     'grades',
@@ -67,8 +73,8 @@ export default function StudentGrades() {
 
   const trimesterLabels: Record<string, string> = {
     '1': '1er trimestre', '2': '2e trimestre', '3': '3e trimestre',
-    P1: 'Première période', P2: 'Deuxième période', P3: 'Troisième période', P4: 'Quatrième période',
-    EX1: 'Examen du 1er trimestre', EX2: 'Examen du 2e trimestre',
+    P1: '1ère période', P2: '2ème période', P3: '3ème période', P4: '4ème période',
+    EX1: 'Examen du 1er semestre', EX2: 'Examen du 2e semestre',
   };
 
   // Group grades by course so each course shows its period breakdown + average.
@@ -193,7 +199,7 @@ export default function StudentGrades() {
       <div className="mb-6 rounded-xl bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-950/30 dark:to-indigo-950/30 p-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-2xl font-bold">Mes notes</h1>
-          <p className="text-sm text-muted-foreground mt-1">Suivez vos performances académiques par trimestre</p>
+          <p className="text-sm text-muted-foreground mt-1">Suivez vos performances par période et par semestre</p>
         </div>
         <Button 
           variant="outline" 
@@ -240,9 +246,9 @@ export default function StudentGrades() {
         </CardContent>
       </Card>
 
-      {/* Périodes et trimestres restent des vues distinctes. */}
+      {/* Périodes et semestres :6 vues distinctes (P1, P2, 1er semestre, P3, P4, 2e semestre). */}
       <Tabs value={trimester} onValueChange={setTrimester}>
-        <TabsList className="grid h-auto w-full grid-cols-2 gap-1 sm:grid-cols-4 xl:grid-cols-7">
+        <TabsList className="grid h-auto w-full grid-cols-2 gap-1 sm:grid-cols-3 xl:grid-cols-6">
           {gradeViews.map((view) => (
             <TabsTrigger key={view.key} value={view.key} className="min-h-10 whitespace-normal px-2 py-2 text-xs leading-tight sm:text-sm">
               <BarChart3 className="mr-1.5 h-4 w-4 shrink-0" />{view.label}

@@ -150,7 +150,7 @@ export async function POST(request: NextRequest) {
       message: (caption || safeName).slice(0, 120),
       type: 'MESSAGE',
       priority: 'NORMAL',
-      metadata: { messageId: message.id, logo: '/logo-gradeup.png' },
+      metadata: { messageId: message.id, logo: '/logo-gradeup-mark.png' },
     }).catch(() => undefined);
 
     return NextResponse.json({ message }, { status: 201 });

@@ -34,14 +34,34 @@ function extractGrades(data: unknown): Record<string, unknown>[] {
 
 function gradeMatchesTrimester(grade: GradeRecord, trimester: string): boolean {
   const term = String(grade.trimester ?? grade.period ?? '');
+  // Un semestre regroupe ses deux périodes + l'examen correspondant.
+  if (trimester === 'S1') return ['1', 'P1', 'P2', 'EX1'].includes(term);
+  if (trimester === 'S2') return ['2', 'P3', 'P4', 'EX2'].includes(term);
   if (trimester === '1') return ['1', 'P1', 'P2', 'EX1'].includes(term);
   if (trimester === '2') return ['2', 'P3', 'P4', 'EX2'].includes(term);
   return term === trimester;
 }
 
+// Même ordre que l'onglet "Notes" de l'élève : P1 → P2 → 1er semestre →
+// P3 → P4 → 2e semestre (aucun 3e trimestre au secondaire RDC).
+const PERIOD_VIEWS: { value: string; label: string }[] = [
+  { value: 'P1', label: '1ère période' },
+  { value: 'P2', label: '2ème période' },
+  { value: 'S1', label: '1er semestre' },
+  { value: 'P3', label: '3ème période' },
+  { value: 'P4', label: '4ème période' },
+  { value: 'S2', label: '2ème semestre' },
+];
+
+function viewToApiTrimester(value: string): string {
+  if (value === 'S1') return '1';
+  if (value === 'S2') return '2';
+  return value;
+}
+
 export default function ParentGrades() {
   const { user } = useAppStore();
-  const [trimester, setTrimester] = useState('1');
+  const [trimester, setTrimester] = useState('P1');
   const schoolId = user?.schoolId || '';
   const childrenState = useParentChildren(user?.role === 'PARENT' ? user.id : undefined, schoolId);
   const children = childrenState.data as unknown as UserInfo[];
@@ -55,7 +75,7 @@ export default function ParentGrades() {
   );
   const gradeState = useEntityListState<GradeRecord>('grades', schoolId, {
     remoteUrl: selectedChildId
-      ? `/api/grades?schoolId=${encodeURIComponent(schoolId)}&studentId=${encodeURIComponent(selectedChildId)}&trimester=${encodeURIComponent(trimester)}`
+      ? `/api/grades?schoolId=${encodeURIComponent(schoolId)}&studentId=${encodeURIComponent(selectedChildId)}&trimester=${encodeURIComponent(viewToApiTrimester(trimester))}`
       : undefined,
     extract: extractGrades,
     filter: gradeFilter,
@@ -118,7 +138,12 @@ export default function ParentGrades() {
     return { label: 'Insuffisant', className: 'bg-red-100 text-red-700 border-red-200' };
   };
 
-  const trimesterLabels: Record<string, string> = { '1': '1er Trimestre', '2': '2ème Trimestre', '3': '3ème Trimestre' };
+  const trimesterLabels: Record<string, string> = {
+    '1': '1er trimestre', '2': '2e trimestre', '3': '3e trimestre',
+    P1: '1ère période', P2: '2ème période', P3: '3ème période', P4: '4ème période',
+    EX1: 'Examen du 1er semestre', EX2: 'Examen du 2e semestre',
+    S1: '1er semestre', S2: '2e semestre',
+  };
 
   if (!user) return null;
 
@@ -189,15 +214,15 @@ export default function ParentGrades() {
           </div>
         )}
         <div className="flex items-center gap-2">
-          <span className="text-sm text-muted-foreground whitespace-nowrap">Trimestre :</span>
+          <span className="text-sm text-muted-foreground whitespace-nowrap">Période :</span>
           <Select value={trimester} onValueChange={setTrimester}>
-            <SelectTrigger className="h-11 w-full transition-all focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 sm:w-[180px]">
+            <SelectTrigger className="h-11 w-full transition-all focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 sm:w-[200px]">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="1">1er Trimestre</SelectItem>
-              <SelectItem value="2">2ème Trimestre</SelectItem>
-              <SelectItem value="3">3ème Trimestre</SelectItem>
+              {PERIOD_VIEWS.map((view) => (
+                <SelectItem key={view.value} value={view.value}>{view.label}</SelectItem>
+              ))}
             </SelectContent>
           </Select>
         </div>
@@ -227,7 +252,7 @@ export default function ParentGrades() {
           <div className="mx-auto w-24 h-24 rounded-full bg-muted/50 flex items-center justify-center mb-4">
             <BarChart3 className="h-12 w-12 text-muted-foreground/50" />
           </div>
-          <p className="text-muted-foreground text-center">Aucune note disponible pour ce trimestre</p>
+          <p className="text-muted-foreground text-center">Aucune note disponible pour cette période</p>
         </div>
       ) : (
         <>
@@ -277,7 +302,7 @@ export default function ParentGrades() {
                   <CardTitle className="text-lg flex items-center gap-2">
                     <Award className="size-5 text-blue-600" />Moyennes par matière
                   </CardTitle>
-                  <CardDescription>Performance par cours pour le {trimesterLabels[trimester].toLowerCase()}</CardDescription>
+                  <CardDescription>Performance par cours — {(trimesterLabels[trimester] || trimester).toLowerCase()}</CardDescription>
                 </CardHeader>
                 <CardContent>
                   <ScrollArea className="max-h-[500px]">
@@ -316,7 +341,7 @@ export default function ParentGrades() {
                   <CardTitle className="text-lg flex items-center gap-2">
                     <BookOpen className="size-5 text-blue-600" />Détail des évaluations
                   </CardTitle>
-                  <CardDescription>Toutes les notes du {trimesterLabels[trimester].toLowerCase()}</CardDescription>
+                  <CardDescription>Toutes les notes — {(trimesterLabels[trimester] || trimester).toLowerCase()}</CardDescription>
                 </CardHeader>
                 <CardContent>
                   <ScrollArea className="max-h-[500px]">

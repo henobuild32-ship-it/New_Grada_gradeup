@@ -64,10 +64,16 @@ const getDatabaseUrl = () => {
 };
 
 const databaseUrl = getDatabaseUrl();
+const prismaLogLevels = process.env.PRISMA_QUERY_LOGS === '1'
+  ? ['query', 'error', 'warn'] as const
+  : ['error', 'warn'] as const;
 
 const createClient = () => {
   const client = new PrismaClient({
-    log: process.env.NODE_ENV === 'production' ? ['error', 'warn'] : ['query'],
+    // Écrire chaque requête SQL dans le terminal ralentit fortement le mode
+    // local pendant la synchro des grandes écoles. Activer le détail seulement
+    // lorsqu'un diagnostic le demande explicitement.
+    log: [...prismaLogLevels],
     ...(databaseUrl ? { datasources: { db: { url: databaseUrl } } } : {}),
   });
 

@@ -15,8 +15,30 @@
 const { PrismaClient } = require('@prisma/client');
 const { randomBytes, scrypt } = require('crypto');
 const { promisify } = require('util');
+const path = require('node:path');
 
 const scryptAsync = promisify(scrypt);
+// This development fixture deletes and recreates its demo school. Force it to
+// use the dedicated local database so it can never seed or delete production data.
+const localEnvPath = path.join(__dirname, '..', '.env.local');
+if (!require('node:fs').existsSync(localEnvPath)) {
+  throw new Error('Missing .env.local; refusing to run the demo seed.');
+}
+const localEnv = new Map();
+for (const line of require('node:fs').readFileSync(localEnvPath, 'utf8').split(/\r?\n/)) {
+  const match = line.match(/^\s*(DATABASE_URL|DIRECT_URL)\s*=\s*(.*?)\s*$/);
+  if (match) localEnv.set(match[1], match[2].replace(/^['"]|['"]$/g, ''));
+}
+for (const key of ['DATABASE_URL', 'DIRECT_URL']) {
+  const raw = localEnv.get(key);
+  if (!raw) throw new Error(`Missing ${key} in .env.local; refusing to run the demo seed.`);
+  const url = new URL(raw);
+  if (!['127.0.0.1', 'localhost', '::1'].includes(url.hostname) || url.port !== '5433' || url.pathname !== '/gradeup_demo') {
+    throw new Error(`${key} must point to the isolated local database; refusing to run the demo seed.`);
+  }
+  process.env[key] = raw;
+}
+
 const prisma = new PrismaClient();
 
 const SCHOOL_ID = 'sch_demo_gradeup';

@@ -292,7 +292,7 @@ export default function HelpPage() {
       <Card className="overflow-hidden transition-all duration-300 hover:shadow-lg">
         <div className="bg-gradient-to-br from-slate-700 via-slate-800 to-slate-900 p-6 text-white">
           <div className="flex flex-col sm:flex-row items-center gap-4">
-            <Image src="/logo-mark.svg" alt="GradeUp" width={56} height={56} className="w-14 h-14 drop-shadow-lg" />
+            <Image src="/logo-gradeup-mark.png" alt="GradeUp" width={56} height={56} className="w-14 h-14 rounded-xl object-cover drop-shadow-lg" />
             <div className="text-center sm:text-left">
               <h3 className="text-lg font-bold">GradeUp</h3>
               <p className="text-slate-300 text-sm mt-0.5">Plateforme de gestion scolaire intelligente</p>

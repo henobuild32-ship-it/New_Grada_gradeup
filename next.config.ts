@@ -20,7 +20,8 @@ const packageVersion = (() => {
 
 // Identifiant unique de ce build : rend chaque déploiement détectable côté
 // client (compare de versions, notifications de mise à jour de la PWA).
-const buildVersion = process.env.NEXT_PUBLIC_BUILD_VERSION || `build-${Date.now()}`;
+const buildVersion = process.env.NEXT_PUBLIC_BUILD_VERSION ||
+  (process.env.NODE_ENV === "production" ? `build-${Date.now()}` : `dev-${packageVersion}`);
 const buildLabel =
   process.env.NEXT_PUBLIC_BUILD_VERSION_LABEL ||
   `v${packageVersion} · ${new Date().toISOString().slice(0, 10)}`;
@@ -28,7 +29,8 @@ const buildLabel =
 const nextConfig: NextConfig = {
   output: "standalone",
   reactStrictMode: false,
-  allowedDevOrigins: ["*"],
+  // Next.js dev resources (HMR) need the concrete local hosts used by the app.
+  allowedDevOrigins: ["127.0.0.1", "localhost"],
   env: {
     NEXT_PUBLIC_BUILD_VERSION: buildVersion,
     NEXT_PUBLIC_BUILD_VERSION_LABEL: buildLabel,

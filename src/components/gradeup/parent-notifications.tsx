@@ -181,7 +181,7 @@ export function RoleNotificationInbox({ targetRole }: { targetRole: UserRole }) 
                     </div>
                     <div className="flex-1 min-w-0 space-y-2">
                       <div className="flex items-start gap-2">
-                        <Image src="/logo-gradeup.png" alt="GradeUp" width={28} height={28} className="size-7 shrink-0 object-contain" />
+                        <Image src="/logo-gradeup-mark.png" alt="GradeUp" width={28} height={28} className="size-7 shrink-0 rounded object-cover" />
                         <p className={`text-sm leading-relaxed break-words ${notif.read ? 'text-muted-foreground' : 'text-foreground font-medium'}`}>
                           {notif.message}
                         </p>

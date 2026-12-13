@@ -87,9 +87,28 @@ export async function GET(request: NextRequest) {
       orderBy: { date: 'asc' },
     });
 
+    // Moyennes saisies manuellement dans la colonne « Moyenne /20 » :
+    // elles remplacent le calcul automatique côté client.
+    const studentIds = students.map((student) => student.id);
+    const overrideGrades = studentIds.length
+      ? await db.grade.findMany({
+          where: {
+            schoolId,
+            courseId,
+            studentId: { in: studentIds },
+            manualOverride: true,
+            ...(period ? { trimester: period } : {}),
+          },
+          select: { studentId: true, score: true },
+        })
+      : [];
+    const overrides: Record<string, number> = {};
+    for (const grade of overrideGrades) overrides[grade.studentId] = grade.score;
+
     return NextResponse.json({
       students,
       evaluations,
+      overrides,
     });
   } catch (error: unknown) {
     if (error instanceof AuthError) {
@@ -109,7 +128,7 @@ export async function POST(request: NextRequest) {
   try {
     const auth = await authenticateRequestActive(request);
     const body = await request.json();
-    const { schoolId, classId, courseId, title, maxScore, period, date, teacherId, marks, schoolYearId: requestedSchoolYearId,
+    const { schoolId, classId, courseId, title, maxScore, period, date, marks, schoolYearId: requestedSchoolYearId,
       sourceDocumentPath, sourceDocumentName, ocrSourceText, ocrCorrections, ocrConfidence, ocrProvider } = body;
 
     if (!['ADMIN', 'TEACHER'].includes(auth.role)) {
@@ -189,7 +208,10 @@ export async function POST(request: NextRequest) {
         title,
         maxScore: maxScoreValue,
         trimester: period,
-        teacherId: auth.role === 'TEACHER' ? auth.userId : (teacherId || course.teacherId),
+        // Le professeur de l'évaluation est TOUJOURS celui du cours : jamais
+        // l'identité de l'utilisateur connecté (un admin qui saisit ne remplace
+        // pas le professeur).
+        teacherId: course.teacherId,
         date: evaluationDate,
         ...(sourceDocumentPath ? {
           sourceDocumentPath,

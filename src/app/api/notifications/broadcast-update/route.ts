@@ -75,8 +75,8 @@ export async function POST(request: NextRequest) {
       const pushPayload = JSON.stringify({
         title,
         body: message,
-        icon: '/logo-gradeup.png',
-        badge: '/logo-gradeup.png',
+        icon: '/logo-gradeup-mark.png',
+        badge: '/logo-gradeup-mark.png',
         tag: 'gradeup-update',
         requireInteraction: true,
         data: { url: '/', type: 'APP_UPDATE', version: APP_VERSION },

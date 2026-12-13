@@ -35,11 +35,23 @@ import {
   Trash2,
   ShieldAlert,
 } from 'lucide-react';
+import { PERIOD_CLOSURE_LABELS, type PeriodClosureKey } from '@/lib/period-closures';
 
 const MONTH_NAMES = [
   'Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin',
   'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre',
 ];
+
+/** Libellés français des portées de clôture. */
+const closureScopeLabels: Record<string, string> = {
+  DAY: 'Jour',
+  WEEK: 'Semaine',
+  MONTH: 'Mois',
+  TRIMESTER: 'Trimestre',
+  SEMESTER: 'Semestre',
+  YEAR: 'Année',
+  PERIOD: 'Période RDC',
+};
 
 const CYCLES = ['Maternelle', 'Primaire', 'EB', 'Humanites'];
 
@@ -332,11 +344,12 @@ export default function AdminSchoolCalendar() {
   const handleDeleteClosure = async (closureId: string) => {
     try {
       const res = await fetch(`/api/academic-closures?id=${closureId}`, { method: 'DELETE' });
-      if (!res.ok) throw new Error('Erreur de réouverture');
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || 'Erreur de réouverture');
       toast.success('Clôture levée');
       loadClosures();
-    } catch {
-      toast.error('Impossible de supprimer cette clôture');
+    } catch (error: unknown) {
+      toast.error(error instanceof Error ? error.message : 'Impossible de supprimer cette clôture');
     }
   };
 
@@ -811,9 +824,13 @@ export default function AdminSchoolCalendar() {
                       <div>
                         <div className="flex items-center gap-2">
                           <Badge variant="outline" className="font-mono text-xs">
-                            {c.scope}
+                            {closureScopeLabels[c.scope] || c.scope}
                           </Badge>
-                          <h4 className="font-bold text-base text-foreground">{c.key}</h4>
+                          <h4 className="font-bold text-base text-foreground">
+                            {c.scope === 'PERIOD'
+                              ? (PERIOD_CLOSURE_LABELS[c.key as PeriodClosureKey] || c.key)
+                              : c.key}
+                          </h4>
                         </div>
                         <p className="text-xs text-muted-foreground mt-0.5">
                           Enregistré le {new Date(c.closedAt).toLocaleDateString('fr-FR')}

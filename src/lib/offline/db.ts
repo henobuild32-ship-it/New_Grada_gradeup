@@ -154,6 +154,8 @@ export interface PaymentRecord extends LocalRecord {
   method?: string | null;
   receiptNumber?: string | null;
   createdAt?: string;
+  createdByUserId?: string;
+  localDraft?: boolean;
 }
 
 export interface MessageRecord extends LocalRecord {

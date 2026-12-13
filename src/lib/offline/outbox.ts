@@ -1,6 +1,7 @@
 import { getLocalDB } from './db';
 import type { FlushResult, OutboxAction } from './types';
 import { canQueueOffline, computeBackoffMs } from './sync-rules';
+import { useAppStore } from '../store';
 export { canQueueOffline, computeBackoffMs } from './sync-rules';
 
 /**
@@ -29,6 +30,14 @@ function emit(name: string, detail?: unknown) {
   }
 }
 
+function belongsToActiveAccount(action: OutboxAction): boolean {
+  const user = useAppStore.getState().user;
+  if (!user) return false;
+  if (action.userId) return action.userId === user.id && action.schoolId === user.schoolId;
+  // Compatibilité des brouillons créés avant l'isolement par identifiant.
+  return action.schoolId === user.schoolId && action.role === user.role;
+}
+
 export interface EnqueueOptions {
   entity: string;
   operation: 'create' | 'update' | 'delete';
@@ -38,6 +47,9 @@ export interface EnqueueOptions {
   method: 'POST' | 'PUT' | 'DELETE';
   schoolId: string;
   role: string;
+  userId?: string;
+  /** Clé préallouée pour relier le brouillon local à la requête idempotente. */
+  clientMutationId?: string;
   /** Marque l'action comme sensible (ne peut être créée qu'en ligne). */
   onlineOnly?: boolean;
 }
@@ -53,7 +65,7 @@ export async function enqueueAction(options: EnqueueOptions): Promise<string> {
     );
   }
   const db = getLocalDB();
-  const clientMutationId = crypto.randomUUID();
+  const clientMutationId = options.clientMutationId ?? crypto.randomUUID();
   const now = Date.now();
   const action: OutboxAction = {
     clientMutationId,
@@ -65,6 +77,7 @@ export async function enqueueAction(options: EnqueueOptions): Promise<string> {
     method: options.method,
     schoolId: options.schoolId,
     role: options.role,
+    userId: options.userId,
     createdAt: now,
     status: 'pending',
     attempts: 0,
@@ -79,7 +92,7 @@ export async function enqueueAction(options: EnqueueOptions): Promise<string> {
 /** Liste les actions en attente (status pending/error/conflict), triées FIFO. */
 export async function listActions(statuses?: OutboxAction['status'][]): Promise<OutboxAction[]> {
   const db = getLocalDB();
-  const all = await db.outbox.orderBy('createdAt').toArray();
+  const all = (await db.outbox.orderBy('createdAt').toArray()).filter(belongsToActiveAccount);
   if (!statuses || statuses.length === 0) return all;
   return all.filter((a) => statuses.includes(a.status));
 }
@@ -87,7 +100,7 @@ export async function listActions(statuses?: OutboxAction['status'][]): Promise<
 /** Compte les actions par statut. */
 export async function countActions(): Promise<{ pending: number; error: number; conflict: number; total: number }> {
   const db = getLocalDB();
-  const all = await db.outbox.toArray();
+  const all = (await db.outbox.toArray()).filter(belongsToActiveAccount);
   const pending = all.filter((a) => a.status === 'pending' || a.status === 'inflight').length;
   const error = all.filter((a) => a.status === 'error').length;
   const conflict = all.filter((a) => a.status === 'conflict').length;
@@ -157,6 +170,7 @@ async function sendAction(action: OutboxAction): Promise<{ ok: boolean; status: 
           recordId: action.recordId,
           payload: action.payload,
           schoolId: action.schoolId,
+          userId: action.userId,
           clientUpdatedAt: action.createdAt,
           // Le serveur valide l'endpoint contre une allowlist.
           endpoint: action.endpoint,
@@ -215,7 +229,7 @@ export async function flushOutbox(): Promise<FlushResult> {
     const due = (await db.outbox
       .where('status')
       .anyOf('pending', 'inflight')
-      .and((a) => a.nextAttemptAt <= now)
+      .and((a) => a.nextAttemptAt <= now && belongsToActiveAccount(a))
       .sortBy('createdAt'));
 
     for (const action of due) {

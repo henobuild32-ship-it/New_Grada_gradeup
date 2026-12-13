@@ -81,7 +81,7 @@ export function subscribeToNotifications({
       polling = false;
     }
   };
-  const pollInterval = window.setInterval(poll, 15_000);
+  const pollInterval = window.setInterval(poll, 60_000);
   window.addEventListener('online', poll);
 
   return () => {

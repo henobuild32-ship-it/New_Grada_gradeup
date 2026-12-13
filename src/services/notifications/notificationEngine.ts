@@ -39,7 +39,7 @@ export async function notifyUser(input: CreateNotificationInput) {
     const pushPayload = {
       title: notification.title,
       body: notification.message,
-      icon: '/logo-gradeup.png',
+      icon: '/logo-gradeup-mark.png',
       url: getRouteForNotificationType(notification.type),
     };
 

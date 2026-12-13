@@ -46,9 +46,7 @@ export const nav = {
     { label: 'FAQ', href: '#faq' },
     { label: 'Contact', href: '#contact' },
   ],
-  login: 'Se connecter',
-  demo: 'Demander une démo',
-  register: 'Créer mon école',
+  app: 'Accéder à l’application',
 } as const;
 
 /* 2. Hero */
@@ -59,14 +57,7 @@ export const hero = {
   titleHighlight: 'fiable.',
   subtitle:
     'Notes et bulletins, présences, frais scolaires et communication avec les parents : tout est au même endroit, sur téléphone comme sur ordinateur.',
-  primaryCta: 'Créer mon école',
-  secondaryCta: 'Voir comment ça marche',
-  secondaryCtaHref: '#comment-ca-marche',
-  joinLine: {
-    prefix: 'Vous êtes parent, enseignant, élève ou caissier ?',
-    link: 'Rejoignez votre école',
-    href: '#profils',
-  },
+  primaryCta: 'Accéder à l’application',
   reassurance: [
     { label: 'Données sécurisées' },
     { label: 'Fonctionne sur téléphone (PWA)' },
@@ -378,11 +369,9 @@ export const faq = {
 
 /* 14. Appel à l'action final */
 export const finalCta = {
-  title: 'Prêt à moderniser votre école ?',
-  subtitle: 'Créez votre école en quelques minutes, ou demandez une démonstration avec votre équipe.',
-  primary: 'Créer mon école',
-  secondary: 'Se connecter',
-  note: 'Sans carte bancaire.',
+  title: 'Retrouvez votre école dans GradeUp',
+  subtitle: 'Accédez à votre espace scolaire depuis votre téléphone ou votre ordinateur.',
+  primary: 'Accéder à l’application',
 };
 
 /* 15. Pied de page */

@@ -9,11 +9,9 @@ export async function POST(request: NextRequest) {
     const auth = await requireActiveAuth(request, ['ADMIN', 'TEACHER']);
     const body = await request.json();
     const { evaluationIds } = body;
-    // Un enseignant n'envoi jamais au nom d'un autre : teacherId forcé à soi-même
-    const teacherId = auth.role === 'TEACHER' ? auth.userId : body.teacherId;
 
-    if (!evaluationIds || !Array.isArray(evaluationIds) || evaluationIds.length === 0 || !teacherId) {
-      return NextResponse.json({ error: 'evaluationIds (array) et teacherId requis' }, { status: 400 });
+    if (!evaluationIds || !Array.isArray(evaluationIds) || evaluationIds.length === 0) {
+      return NextResponse.json({ error: 'evaluationIds (array) requis' }, { status: 400 });
     }
 
     const results: string[] = [];
@@ -47,10 +45,10 @@ export async function POST(request: NextRequest) {
           errors.push({ evaluationId, error: 'Non autorisé : vous n\'êtes pas l\'auteur de cette évaluation' });
           continue;
         }
-        if (evaluation.teacherId !== teacherId) {
-          errors.push({ evaluationId, error: 'Le professeur indiqué ne correspond pas à cette évaluation.' });
-          continue;
-        }
+
+        // Le professeur transmis est celui de l'évaluation (jamais celui de
+        // l'utilisateur connecté) : un admin n'écrase jamais le professeur.
+        const teacherId = evaluation.teacherId;
 
         // Vérifier qu'il y a un titulaire
         if (!evaluation.class.titulaireId) {

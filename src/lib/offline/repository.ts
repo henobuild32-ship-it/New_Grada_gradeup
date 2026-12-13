@@ -2,6 +2,7 @@ import { getLocalDB, getTable, ENTITY_NAMES } from './db';
 import type { EntityName } from './db';
 import type { LocalRecord } from './types';
 import { enqueueAction } from './outbox';
+import { useAppStore } from '../store';
 
 /**
  * Couche d'accès aux données unique (repository).
@@ -13,12 +14,13 @@ import { enqueueAction } from './outbox';
  */
 
 /** Normalize un enregistrement serveur vers le format LocalRecord. */
-function normalize<T extends LocalRecord>(raw: Record<string, unknown>, schoolId: string): T {
+function normalize<T extends LocalRecord>(raw: Record<string, unknown>, schoolId: string, ownerUserId: string): T {
   const now = Date.now();
   return {
     ...raw,
     id: String(raw.id ?? ''),
     schoolId: String(raw.schoolId ?? schoolId),
+    ownerUserId,
     updatedAt: now,
     version: Number(raw.version ?? 1),
     syncStatus: 'synced',
@@ -33,27 +35,33 @@ function normalize<T extends LocalRecord>(raw: Record<string, unknown>, schoolId
 export async function applyRemoteList<T extends LocalRecord>(
   entity: EntityName,
   records: Record<string, unknown>[],
-  schoolId: string
+  schoolId: string,
+  requestedOwnerUserId?: string
 ): Promise<number> {
   const db = getLocalDB();
+  const currentUserId = useAppStore.getState().user?.id;
+  const ownerUserId = requestedOwnerUserId ?? currentUserId;
+  if (!ownerUserId || currentUserId !== ownerUserId) return 0;
   const table = getTable(entity) as unknown as {
     bulkPut: (items: T[]) => Promise<void>;
-    put: (item: T & { id: string }) => Promise<void>;
-    get: (id: string) => Promise<T | undefined>;
+    bulkGet: (ids: string[]) => Promise<Array<T | undefined>>;
   };
-  let applied = 0;
-  for (const raw of records) {
-    const rec = normalize<T>(raw, schoolId);
-    if (!rec.id) continue;
-    const existing = await table.get(rec.id);
+  const normalized = records
+    .map((raw) => normalize<T>(raw, schoolId, ownerUserId))
+    .filter((record) => Boolean(record.id));
+  if (!normalized.length) return 0;
+
+  // Une lecture puis une écriture IndexedDB par ligne ralentissait fortement
+  // la première synchro des grandes écoles. Charger l'état existant et écrire
+  // les changements en lots réduit le nombre d'allers-retours au navigateur.
+  const existing = await table.bulkGet(normalized.map((record) => record.id));
+  const toWrite = normalized.filter((record, index) => {
+    const local = existing[index];
     // Ne pas écraser une mutation locale non synchronisée.
-    if (existing && (existing.syncStatus === 'pending' || existing.syncStatus === 'error' || existing.syncStatus === 'conflict')) {
-      continue;
-    }
-    await table.put(rec as unknown as T & { id: string });
-    applied++;
-  }
-  return applied;
+    return !local || !['pending', 'error', 'conflict'].includes(local.syncStatus);
+  });
+  await table.bulkPut(toWrite);
+  return toWrite.length;
 }
 
 /** Lit une page locale (non deleted) pour une entité et une école. */
@@ -63,6 +71,8 @@ export async function readLocal<T extends LocalRecord>(
   filter?: (rec: T) => boolean
 ): Promise<T[]> {
   const db = getLocalDB();
+  const ownerUserId = useAppStore.getState().user?.id;
+  if (!ownerUserId) return [];
   const table = getTable(entity) as unknown as {
     where: (idx: string) => { equals: (v: string) => { toArray: () => Promise<T[]> } };
     toArray: () => Promise<T[]>;
@@ -73,7 +83,7 @@ export async function readLocal<T extends LocalRecord>(
   } catch {
     rows = await table.toArray();
   }
-  rows = rows.filter((r) => !r.deletedAt);
+  rows = rows.filter((r) => !r.deletedAt && r.ownerUserId === ownerUserId);
   if (filter) rows = rows.filter(filter);
   return rows;
 }
@@ -88,13 +98,18 @@ export async function writeLocal<T extends LocalRecord>(
     get: (id: string) => Promise<T | undefined>;
     put: (item: T) => Promise<void>;
   };
+  const ownerUserId = useAppStore.getState().user?.id;
   const id = record.id ?? crypto.randomUUID();
   const existing = await table.get(id);
+  if (existing?.ownerUserId && ownerUserId && existing.ownerUserId !== ownerUserId) {
+    throw new Error('Cette copie locale appartient à un autre compte.');
+  }
   const merged: T = {
     ...(existing ?? {}),
     ...record,
     id,
     schoolId: record.schoolId,
+    ownerUserId: record.ownerUserId ?? ownerUserId,
     updatedAt: Date.now(),
     version: (existing?.version ?? 0) + 1,
     syncStatus: record.deletedAt ? 'pending' : record.syncStatus ?? 'pending',
@@ -116,6 +131,7 @@ export async function softDeleteLocal(entity: EntityName, id: string): Promise<v
 export interface MutationOptions {
   schoolId: string;
   role: string;
+  userId?: string;
   endpoint: string;
   method: 'POST' | 'PUT' | 'DELETE';
   /** Si true, refuse la mutation hors ligne (opérations sensibles). */
@@ -160,6 +176,7 @@ export async function mutateLocalFirst<T extends LocalRecord>(
     method: options.method,
     schoolId: options.schoolId,
     role: options.role,
+    userId: options.userId,
     onlineOnly: options.onlineOnly,
   });
   return { local, clientMutationId };
@@ -175,6 +192,8 @@ export async function refreshRemote<T extends LocalRecord>(
   schoolId: string,
   extract?: (data: unknown) => Record<string, unknown>[]
 ): Promise<T[] | null> {
+  const ownerUserId = useAppStore.getState().user?.id;
+  if (!ownerUserId) return null;
   let res: Response;
   try {
     res = await fetch(url, { credentials: 'include' });
@@ -187,6 +206,8 @@ export async function refreshRemote<T extends LocalRecord>(
     throw new Error(errorData.error || `Synchronisation impossible (HTTP ${res.status}).`);
   }
 
+  if (useAppStore.getState().user?.id !== ownerUserId) return null;
+
   try {
     const data = await res.json();
     const list = extract
@@ -196,7 +217,7 @@ export async function refreshRemote<T extends LocalRecord>(
         : Array.isArray((data as { data?: unknown[] })?.data)
           ? ((data as { data: unknown[] }).data as Record<string, unknown>[])
           : [];
-    await applyRemoteList<T>(entity, list, schoolId);
+    await applyRemoteList<T>(entity, list, schoolId, ownerUserId);
     return readLocal<T>(entity, schoolId);
   } catch (error) {
     if (error instanceof Error) throw error;

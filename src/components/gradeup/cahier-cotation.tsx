@@ -62,9 +62,12 @@ import {
   FileUp,
   ScanText,
   ExternalLink,
+  Lock,
+  RotateCcw,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { fetchJsonWithCache } from '@/lib/offline-sync';
+import { periodClosureBlocks, PERIOD_CLOSURE_LABELS } from '@/lib/period-closures';
 import TitulaireCotation from '@/components/gradeup/titulaire-cotation';
 
 interface Student {
@@ -156,6 +159,13 @@ export default function CahierCotation() {
   const [evaluations, setEvaluations] = useState<Evaluation[]>([]);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  // Moyennes /20 modifiables : valeur de remplacement du calcul automatique.
+  const [averageOverrides, setAverageOverrides] = useState<Record<string, number>>({});
+  const [averageDrafts, setAverageDrafts] = useState<Record<string, string>>({});
+
+  // Clôtures de l'année scolaire (séquence P1 → P2 → 1er semestre → P3 → P4 → 2e semestre)
+  const [closures, setClosures] = useState<{ scope: string; key: string }[]>([]);
 
   // Send to titulaire state
   const [sendingEval, setSendingEval] = useState<string | null>(null);
@@ -336,9 +346,10 @@ export default function CahierCotation() {
     setLoading(true);
     try {
       const url = `/api/cahier/evaluations?schoolId=${user?.schoolId}&classId=${selectedClassId}&courseId=${selectedCourseId}&period=${selectedPeriod}${selectedSchoolYearId ? `&schoolYearId=${encodeURIComponent(selectedSchoolYearId)}` : ''}`;
-      const data = await fetchJsonWithCache(url, { students: [], evaluations: [] });
+      const data = await fetchJsonWithCache(url, { students: [], evaluations: [], overrides: {} as Record<string, number> });
       setStudents(data.students || []);
       setEvaluations(data.evaluations || []);
+      setAverageOverrides((data.overrides as Record<string, number>) || {});
     } catch {
       toast.error('Erreur lors du chargement des évaluations');
     } finally {
@@ -349,6 +360,40 @@ export default function CahierCotation() {
   useEffect(() => {
     fetchData();
   }, [fetchData]);
+
+  // Clôtures de l'année scolaire (verrouillage visible de la période affichée)
+  useEffect(() => {
+    if (!selectedSchoolYearId) {
+      setClosures([]);
+      return;
+    }
+    let cancelled = false;
+    fetch(`/api/academic-closures?schoolYearId=${encodeURIComponent(selectedSchoolYearId)}`)
+      .then((response) => response.json())
+      .then((data: { closures?: { scope: string; key: string }[] }) => {
+        if (!cancelled) setClosures(Array.isArray(data?.closures) ? data.closures : []);
+      })
+      .catch(() => { if (!cancelled) setClosures([]); });
+    return () => { cancelled = true; };
+  }, [selectedSchoolYearId]);
+
+  // La période affichée est-elle verrouillée (clôture de séquence ou année clôturée) ?
+  const periodLockKey = periodClosureBlocks(closures, selectedPeriod);
+  const selectedYearInfo = schoolYears.find((year) => year.id === selectedSchoolYearId);
+  const isPeriodLocked = periodLockKey !== null || selectedYearInfo?.status === 'CLOSED';
+  const lockReason = periodLockKey
+    ? `Clôture : ${PERIOD_CLOSURE_LABELS[periodLockKey]}`
+    : selectedYearInfo?.status === 'CLOSED'
+    ? 'Année scolaire clôturée'
+    : null;
+  // Lecture seule : plus aucun bouton de saisie n'est actif si la période est clôturée.
+  const canEdit = useMemo(() => {
+    if (isPeriodLocked) return false;
+    if (user?.role === 'ADMIN') return true;
+    const currentCourse = courses.find((c) => c.id === selectedCourseId);
+    if (!currentCourse) return false;
+    return currentCourse.teacherId === user?.id;
+  }, [user, selectedCourseId, courses, isPeriodLocked]);
 
   // Sort students alphabetically
   const handleSortStudents = () => {
@@ -361,18 +406,14 @@ export default function CahierCotation() {
     toast.success('Liste des élèves triée par ordre alphabétique');
   };
 
-  // Check editing permissions
-  const canEdit = useMemo(() => {
-    if (user?.role === 'ADMIN') return true;
-    const currentCourse = courses.find((c) => c.id === selectedCourseId);
-    if (!currentCourse) return false;
-    return currentCourse.teacherId === user?.id;
-  }, [user, selectedCourseId, courses]);
-
   // Handle cell score changes
   const handleScoreChange = (evaluationId: string, studentId: string, value: string) => {
     if (!canEdit) {
-      toast.error('Modification refusée : Vous n\'êtes pas le professeur de ce cours.');
+      toast.error(
+        isPeriodLocked
+          ? `Saisie verrouillée : ${lockReason?.toLowerCase() || 'la période est clôturée'}.`
+          : 'Modification refusée : Vous n\'êtes pas le professeur de ce cours.'
+      );
       return;
     }
 
@@ -423,6 +464,12 @@ export default function CahierCotation() {
         delete nextUnsaved[evaluationId];
         setUnsavedChanges(nextUnsaved);
         localStorage.setItem('gradeup_cahier_unsaved', JSON.stringify(nextUnsaved));
+      } else {
+        // Le serveur a refusé (période clôturée, droits…) : on affiche le motif
+        // et on recharge l'état réel pour ne pas laisser une valeur fantôme.
+        const payload = await res.json().catch(() => null);
+        toast.error(payload?.error || 'Enregistrement refusé par le serveur.');
+        fetchData();
       }
     } catch {
       // Offline fallback already handled
@@ -444,7 +491,6 @@ export default function CahierCotation() {
           schoolId: user?.schoolId,
           classId: selectedClassId,
           courseId: selectedCourseId,
-          teacherId: user?.id,
           title: colTitle,
           maxScore: parseFloat(colMaxScore) || 20,
           period: selectedPeriod,
@@ -654,7 +700,6 @@ export default function CahierCotation() {
           maxScore,
           period: ocrResult.period,
           schoolYearId: ocrResult.schoolYearId,
-          teacherId: user.id,
           marks,
           sourceDocumentPath: ocrResult.sourceDocumentPath,
           sourceDocumentName: ocrResult.sourceDocumentName,
@@ -701,7 +746,7 @@ export default function CahierCotation() {
       const res = await fetch('/api/cahier/transmissions/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ evaluationIds, courseId, teacherId: user?.id }),
+        body: JSON.stringify({ evaluationIds, courseId }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Erreur serveur');
@@ -719,8 +764,11 @@ export default function CahierCotation() {
     }
   };
 
-  // Calculate average out of 20 for a student across all period evaluations
+  // Calculate average out of 20 for a student across all period evaluations.
+  // Une moyenne saisie manuellement (averageOverrides) remplace le calcul auto.
   const getStudentPeriodAverage = (studentId: string) => {
+    const override = averageOverrides[studentId];
+    if (typeof override === 'number' && Number.isFinite(override)) return override;
     if (evaluations.length === 0) return 0;
     let sum = 0;
     let count = 0;
@@ -732,6 +780,73 @@ export default function CahierCotation() {
       count++;
     }
     return count > 0 ? Math.round((sum / count) * 10) / 10 : 0;
+  };
+
+  // ── Moyenne /20 modifiable (valeur de remplacement) ──
+  const handleAverageDraft = (studentId: string, raw: string) => {
+    setAverageDrafts((prev) => ({ ...prev, [studentId]: raw }));
+  };
+
+  const saveAverageOverride = async (studentId: string, value: number | null) => {
+    if (!user?.schoolId || !selectedCourseId) return;
+    const previous = averageOverrides[studentId];
+    // Mise à jour optimiste
+    setAverageOverrides((prev) => {
+      const next = { ...prev };
+      if (value === null) delete next[studentId];
+      else next[studentId] = value;
+      return next;
+    });
+    try {
+      const res = await fetch('/api/cahier/averages', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          schoolId: user.schoolId,
+          courseId: selectedCourseId,
+          studentId,
+          period: selectedPeriod,
+          value,
+        }),
+      });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(payload?.error || 'Enregistrement refusé par le serveur.');
+      toast.success(value === null ? 'Moyenne automatique rétablie' : `Moyenne enregistrée : ${value.toFixed(1)}/20`);
+    } catch (error: unknown) {
+      // On restaure la valeur précédente puis on recharge l'état réel du cahier.
+      setAverageOverrides((prev) => {
+        const next = { ...prev };
+        if (previous === undefined) delete next[studentId];
+        else next[studentId] = previous;
+        return next;
+      });
+      toast.error(error instanceof Error ? error.message : 'Enregistrement impossible');
+      fetchData();
+    }
+  };
+
+  const commitAverageDraft = (studentId: string) => {
+    const raw = averageDrafts[studentId];
+    setAverageDrafts((prev) => {
+      const next = { ...prev };
+      delete next[studentId];
+      return next;
+    });
+    if (raw === undefined) return;
+    if (raw.trim() === '') return; // rien saisi : on ne change rien
+    const parsed = parseFloat(raw);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 20) {
+      toast.error('La moyenne doit être comprise entre 0 et 20.');
+      return;
+    }
+    const value = Math.round(parsed * 10) / 10;
+    if (value === averageOverrides[studentId]) return;
+    void saveAverageOverride(studentId, value);
+  };
+
+  const handleResetAverage = (studentId: string) => {
+    if (averageOverrides[studentId] === undefined) return;
+    void saveAverageOverride(studentId, null);
   };
 
   // ── Contexte affiché au-dessus de la grille (cours, classe, période, année) ──
@@ -1000,8 +1115,8 @@ export default function CahierCotation() {
               </div>
               <div>
                 <strong>Enseignant:</strong>{' '}
-                {courses.find((c) => c.id === selectedCourseId)?.teacher?.fullName ||
-                  user?.fullName}
+                {/* Toujours le professeur du cours : jamais l'utilisateur connecté. */}
+                {courses.find((c) => c.id === selectedCourseId)?.teacher?.fullName || '—'}
               </div>
               <div>
                 <strong>Année Scolaire:</strong>{' '}
@@ -1029,6 +1144,19 @@ export default function CahierCotation() {
             )}
           </div>
 
+          {/* Période clôturée : la saisie est verrouillée (lecture seule) */}
+          {isPeriodLocked && lockReason && (
+            <div
+              role="status"
+              className="mx-4 mt-3 flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-100 sm:mx-6 print:hidden"
+            >
+              <Lock className="h-4 w-4 shrink-0" />
+              <span>
+                {lockReason} — période clôturée, la saisie est verrouillée (lecture seule).
+              </span>
+            </div>
+          )}
+
           {loading ? (
             <div className="space-y-3 p-6">
               <Skeleton className="h-10 w-full" />
@@ -1041,7 +1169,10 @@ export default function CahierCotation() {
               <Users className="w-12 h-12 mx-auto text-muted-foreground/30 mb-3" />
               <p className="font-semibold text-muted-foreground">Aucun élève dans cette classe</p>
               <p className="text-xs text-muted-foreground/70 mt-1">
-                Les élèves inscrits à cette classe apparaîtront automatiquement ici.
+                Le cahier de cotation s&apos;affiche sans erreur et reste imprimable.
+              </p>
+              <p className="text-xs text-muted-foreground/70 mt-1">
+                Inscrivez d&apos;abord des élèves dans cette classe : ils apparaîtront automatiquement ici.
               </p>
             </div>
           ) : (
@@ -1164,14 +1295,52 @@ export default function CahierCotation() {
                         })}
 
                         <TableCell className="text-center">
+                          {canEdit && (
+                            <div className="flex items-center justify-center gap-1 print:hidden">
+                              <input
+                                type="number"
+                                min="0"
+                                max="20"
+                                step="0.5"
+                                inputMode="decimal"
+                                value={averageDrafts[student.id] ?? String(avg)}
+                                onChange={(evt) => handleAverageDraft(student.id, evt.target.value)}
+                                onBlur={() => commitAverageDraft(student.id)}
+                                onKeyDown={(evt) => {
+                                  if (evt.key === 'Enter') (evt.target as HTMLInputElement).blur();
+                                }}
+                                title="Moyenne modifiable : cette valeur remplace le calcul automatique"
+                                aria-label={`Moyenne de ${student.fullName} ${student.postName}`}
+                                className={`w-14 h-8 text-center border rounded font-extrabold text-sm bg-transparent focus:bg-white focus:text-black focus:ring-1 focus:ring-emerald-500 ${
+                                  avg >= 14
+                                    ? 'text-emerald-700 border-emerald-200'
+                                    : avg >= 10
+                                    ? 'text-blue-700 border-blue-200'
+                                    : 'text-red-600 border-red-200'
+                                }`}
+                              />
+                              {averageOverrides[student.id] !== undefined && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleResetAverage(student.id)}
+                                  title="Rétablir la moyenne automatique"
+                                  aria-label="Rétablir la moyenne automatique"
+                                  className="text-muted-foreground hover:text-emerald-600 transition-colors"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                </button>
+                              )}
+                            </div>
+                          )}
                           <span
+                            title={averageOverrides[student.id] !== undefined ? 'Moyenne saisie manuellement' : undefined}
                             className={`inline-flex items-center justify-center font-extrabold text-sm rounded-lg px-2 py-0.5 border ${
                               avg >= 14
                                 ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                                 : avg >= 10
                                 ? 'bg-blue-50 text-blue-700 border-blue-200'
                                 : 'bg-red-50 text-red-600 border-red-200'
-                            } print:border-none print:bg-transparent`}
+                            } ${canEdit ? 'hidden print:inline-flex' : ''} print:border-none print:bg-transparent`}
                           >
                             {avg.toFixed(1)}
                           </span>

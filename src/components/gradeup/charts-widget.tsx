@@ -126,28 +126,16 @@ export function GradeDistributionChart({ schoolId }: ChartsWidgetProps) {
   useEffect(() => {
     const fetchGrades = async () => {
       try {
-        const res = await fetch(`/api/grades?schoolId=${schoolId}`);
+        const res = await fetch(`/api/grades?schoolId=${schoolId}&summary=distribution`);
+        if (!res.ok) throw new Error('Chargement du résumé impossible');
         const json = await res.json();
-        const grades: { score: number; maxScore: number }[] = Array.isArray(json) ? json : [];
-
-        let excellent = 0;
-        let bien = 0;
-        let moyen = 0;
-        let faible = 0;
-
-        grades.forEach((g) => {
-          const pct = (g.score / g.maxScore) * 100;
-          if (pct >= 80) excellent++;
-          else if (pct >= 60) bien++;
-          else if (pct >= 40) moyen++;
-          else faible++;
-        });
+        const distribution = json.distribution || {};
 
         const result = [
-          { name: 'Excellent (≥80%)', value: excellent },
-          { name: 'Bien (60-79%)', value: bien },
-          { name: 'Moyen (40-59%)', value: moyen },
-          { name: 'Faible (<40%)', value: faible },
+          { name: 'Excellent (≥80%)', value: Number(distribution.excellent) || 0 },
+          { name: 'Bien (60-79%)', value: Number(distribution.bien) || 0 },
+          { name: 'Moyen (40-59%)', value: Number(distribution.moyen) || 0 },
+          { name: 'Faible (<40%)', value: Number(distribution.faible) || 0 },
         ];
 
         setData(result.some((d) => d.value > 0) ? result : [

@@ -2,15 +2,13 @@
 
 import React from 'react';
 import { hero } from './content';
-import { BrandButton, GhostButton, Icon, Reveal } from './primitives';
+import { BrandButton, Icon, Reveal } from './primitives';
 import { LaptopFrame, PhoneFrame, DashboardScreen, ParentPhoneScreen } from './device-frames';
 
 export function Hero({
-  onCreate,
-  onJoin,
+  onOpenApp,
 }: {
-  onCreate: () => void;
-  onJoin: () => void;
+  onOpenApp: () => void;
 }) {
   return (
     <section id="top" aria-labelledby="hero-title" className="relative overflow-hidden">
@@ -33,24 +31,10 @@ export function Hero({
 
           <Reveal delay={180}>
             <div className="mt-7 flex flex-col gap-3 sm:flex-row sm:items-center">
-              <BrandButton onClick={onCreate} className="w-full sm:w-auto">
+              <BrandButton onClick={onOpenApp} className="w-full sm:w-auto">
                 {hero.primaryCta}
               </BrandButton>
-              <GhostButton href={hero.secondaryCtaHref} className="w-full sm:w-auto">
-                {hero.secondaryCta}
-              </GhostButton>
             </div>
-
-            <p className="mt-4 text-sm text-muted-foreground">
-              {hero.joinLine.prefix}{' '}
-              <button
-                type="button"
-                onClick={onJoin}
-                className="font-semibold text-brand underline decoration-brand/40 underline-offset-2 transition-colors hover:decoration-brand"
-              >
-                {hero.joinLine.link}
-              </button>
-            </p>
           </Reveal>
 
           {/* Réassurance */}

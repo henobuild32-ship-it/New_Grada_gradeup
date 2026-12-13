@@ -27,6 +27,55 @@ export default function ServiceWorkerRegistration() {
   useEffect(() => {
     if (!('serviceWorker' in navigator)) return;
 
+    // A production worker may remain in public/sw.js after a build. Never let
+    // it cache Next dev chunks; use a tiny push-only worker locally instead.
+    if (process.env.NODE_ENV !== 'production') {
+      const cleanupKey = 'gradeup:dev-service-worker-cleared';
+      let alreadyReloaded = false;
+      let canStoreReloadFlag = true;
+      try {
+        alreadyReloaded = window.sessionStorage.getItem(cleanupKey) === '1';
+      } catch {
+        canStoreReloadFlag = false;
+      }
+
+      let disposed = false;
+      void navigator.serviceWorker
+        .getRegistrations()
+        .then(async (registrations) => {
+          const isDevWorker = (scriptUrl: string | undefined) => {
+            if (!scriptUrl) return false;
+            try {
+              return new URL(scriptUrl).pathname === '/dev-sw.js';
+            } catch {
+              return false;
+            }
+          };
+          const controllerUrl = navigator.serviceWorker.controller?.scriptURL;
+          const controllerWasStale = Boolean(controllerUrl && !isDevWorker(controllerUrl));
+          const staleRegistrations = registrations.filter((registration) =>
+            ![registration.active, registration.waiting, registration.installing]
+              .some((worker) => isDevWorker(worker?.scriptURL))
+          );
+          const hadStaleRegistration = staleRegistrations.length > 0;
+          await Promise.all(staleRegistrations.map((registration) => registration.unregister()));
+          await navigator.serviceWorker.register('/dev-sw.js', { scope: '/', updateViaCache: 'none' });
+
+          // Detach an old production worker once, then keep the push-only worker.
+          if (!disposed && (controllerWasStale || hadStaleRegistration) && canStoreReloadFlag && !alreadyReloaded) {
+            window.sessionStorage.setItem(cleanupKey, '1');
+            window.location.reload();
+          }
+        })
+        .catch((error: unknown) => {
+          console.warn('[PWA] Could not clear a stale development service worker:', error);
+        });
+
+      return () => {
+        disposed = true;
+      };
+    }
+
     // Capture AVANT l'enregistrement : à la toute première installation il n'y
     // a aucun contrôleur, inutile de recharger la page.
     const hadControllerBefore = !!navigator.serviceWorker.controller;

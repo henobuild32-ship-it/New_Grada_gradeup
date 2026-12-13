@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import Image from 'next/image';
-import { useTheme } from 'next-themes';
+import { useTheme } from '@/components/gradeup/theme-provider';
 import { announcement, nav, site } from './content';
 import { BrandButton, Icon } from './primitives';
 
@@ -115,11 +115,9 @@ function ThemeToggle() {
 /* -------------------------------------------------------------------------- */
 
 export function SiteHeader({
-  onLogin,
-  onDemo,
+  onOpenApp,
 }: {
-  onLogin: () => void;
-  onDemo: () => void;
+  onOpenApp: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
@@ -191,7 +189,7 @@ export function SiteHeader({
           scrolled ? 'border-line' : 'border-transparent'
         }`}
       >
-        <div className="landing-container flex h-16 items-center justify-between gap-4">
+        <div className="landing-container flex min-h-16 flex-wrap items-center justify-between gap-x-2 gap-y-1 py-2 sm:h-16 sm:flex-nowrap sm:gap-4 sm:py-0">
           {/* Logo */}
           <a
             href="#top"
@@ -199,7 +197,7 @@ export function SiteHeader({
             aria-label={`${site.name}, retour en haut de page`}
           >
             <span className="shrink-0 overflow-hidden rounded-xl bg-[#111820] ring-1 ring-black/10 dark:ring-white/10">
-              <Image src="/logo-gradeup.png" alt="Logo officiel GradeUp" width={48} height={48} className="size-11 object-contain" priority />
+              <Image src="/logo-gradeup-mark.png" alt="Logo officiel GradeUp" width={48} height={48} className="size-11 object-contain" priority />
             </span>
             <span className="text-[17px] font-semibold tracking-tight text-foreground">{site.name}</span>
           </a>
@@ -222,15 +220,8 @@ export function SiteHeader({
 
           {/* Actions desktop */}
           <div className="hidden items-center gap-1.5 lg:flex">
-            <button
-              type="button"
-              onClick={onLogin}
-              className="h-10 rounded-lg px-3 text-sm font-semibold text-foreground transition-colors hover:bg-muted"
-            >
-              {nav.login}
-            </button>
-            <BrandButton size="md" onClick={onDemo} className="ml-1">
-              {nav.demo}
+            <BrandButton size="md" onClick={onOpenApp}>
+              {nav.app}
             </BrandButton>
           </div>
 
@@ -238,10 +229,12 @@ export function SiteHeader({
           <div className="flex items-center gap-1 lg:hidden">
             <button
               type="button"
-              onClick={onLogin}
-              className="h-11 rounded-lg px-3 text-sm font-semibold text-foreground transition-colors hover:bg-muted"
+              onClick={onOpenApp}
+              aria-label="Accéder à l’application GradeUp"
+              className="h-11 whitespace-nowrap rounded-lg px-2 text-xs font-semibold text-foreground transition-colors hover:bg-muted min-[400px]:px-3 min-[400px]:text-sm"
             >
-              {nav.login}
+              <span className="min-[400px]:hidden">Accéder à l’app</span>
+              <span className="hidden min-[400px]:inline">{nav.app}</span>
             </button>
             <button
               ref={burgerRef}
@@ -275,7 +268,7 @@ export function SiteHeader({
             <div className="flex h-16 shrink-0 items-center justify-between border-b border-line px-5">
               <div className="flex items-center gap-2.5">
                 <span className="shrink-0 overflow-hidden rounded-xl bg-[#111820] ring-1 ring-black/10 dark:ring-white/10">
-                  <Image src="/logo-gradeup.png" alt="Logo officiel GradeUp" width={48} height={48} className="size-11 object-contain" />
+                <Image src="/logo-gradeup-mark.png" alt="Logo officiel GradeUp" width={48} height={48} className="size-11 object-contain" />
                 </span>
                 <span className="text-[17px] font-semibold tracking-tight text-foreground">{site.name}</span>
               </div>
@@ -312,19 +305,9 @@ export function SiteHeader({
             </nav>
 
             <div className="shrink-0 border-t border-line px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-4">
-              <BrandButton className="w-full" onClick={() => { close(); onDemo(); }}>
-                {nav.demo}
+              <BrandButton className="w-full" onClick={() => { close(); onOpenApp(); }}>
+                {nav.app}
               </BrandButton>
-              <button
-                type="button"
-                onClick={() => {
-                  close();
-                  onLogin();
-                }}
-                className="mt-2 h-11 w-full rounded-lg text-sm font-semibold text-muted-foreground transition-colors hover:text-foreground"
-              >
-                {nav.login}
-              </button>
             </div>
           </div>
         </div>

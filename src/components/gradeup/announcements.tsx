@@ -536,7 +536,7 @@ export default function Announcements() {
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-start gap-3">
             <div className="flex size-12 shrink-0 items-center justify-center rounded-2xl border bg-white shadow-sm dark:bg-slate-950">
-              <Image src="/logo-gradeup.png" alt="GradeUp" width={34} height={34} className="size-8 object-contain" />
+              <Image src="/logo-gradeup-mark.png" alt="GradeUp" width={34} height={34} className="size-8 rounded-md object-cover" />
             </div>
             <div>
               <h1 className="flex items-center gap-2 text-2xl font-bold">
@@ -689,7 +689,7 @@ export default function Announcements() {
             >
               <div className="flex items-start gap-3">
                 <div className="flex size-10 shrink-0 items-center justify-center rounded-lg border bg-white dark:bg-slate-950">
-                  <Image src="/logo-gradeup.png" alt="GradeUp" width={26} height={26} className="size-6 object-contain" />
+                  <Image src="/logo-gradeup-mark.png" alt="GradeUp" width={26} height={26} className="size-6 rounded object-cover" />
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="mb-1 flex flex-wrap items-center gap-2">
@@ -765,7 +765,7 @@ export default function Announcements() {
               <DialogHeader>
                 <div className="mb-2 flex items-center gap-2">
                   <div className="flex size-10 items-center justify-center rounded-lg border bg-white dark:bg-slate-950">
-                    <Image src="/logo-gradeup.png" alt="GradeUp" width={26} height={26} className="size-6 object-contain" />
+                  <Image src="/logo-gradeup-mark.png" alt="GradeUp" width={26} height={26} className="size-6 rounded object-cover" />
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <CategoryBadge category={detail.category} />

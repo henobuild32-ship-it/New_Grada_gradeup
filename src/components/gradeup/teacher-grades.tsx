@@ -19,6 +19,13 @@ import { toast } from 'sonner';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import type { CourseInfo, GradeInfo, UserInfo } from '@/lib/types';
 import { isSecondaryClass } from '@/lib/grade-cycle';
+import {
+  isPeriodClosureKey,
+  periodClosureBlocks,
+  PERIOD_CLOSURE_LABELS,
+  PERIOD_CLOSURE_SEQUENCE,
+  type PeriodClosureKey,
+} from '@/lib/period-closures';
 import { cacheJson, fetchJsonWithCache, queueOrFetch } from '@/lib/offline-sync';
 
 const SECONDARY_PERIODS: { value: string; label: string }[] = [
@@ -49,6 +56,9 @@ export default function TeacherGrades() {
   const [courses, setCourses] = useState<CourseInfo[]>([]);
   const [students, setStudents] = useState<UserInfo[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMoreGrades, setHasMoreGrades] = useState(false);
+  const [nextGradeCursor, setNextGradeCursor] = useState<string | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingGrade, setEditingGrade] = useState<GradeInfo | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -105,28 +115,55 @@ export default function TeacherGrades() {
     }
   }, [user]);
 
-  const fetchGrades = useCallback(async () => {
-    if (!user) return;
-    setLoading(true);
-    try {
-      let url = `/api/grades?schoolId=${user.schoolId}&teacherId=${user.id}`;
+  const buildGradesUrl = useCallback((cursor?: string) => {
+    if (!user) return '';
+    let url = `/api/grades?schoolId=${user.schoolId}&teacherId=${user.id}&limit=500`;
       if (filterCourseId) url += `&courseId=${filterCourseId}`;
       if (filterTrimester) url += `&trimester=${filterTrimester}`;
       if (periodFrom) url += `&from=${periodFrom}`;
       if (periodTo) url += `&to=${periodTo}`;
       if (timeGrouping !== 'ALL') url += `&groupBy=${timeGrouping}`;
       if (timeValue) url += `&groupValue=${encodeURIComponent(timeValue)}`;
-      const data = await fetchJsonWithCache<{ grades?: GradeInfo[] }>(url, { grades: [] });
+    if (cursor) url += `&cursor=${encodeURIComponent(cursor)}`;
+    return url;
+  }, [user, filterCourseId, filterTrimester, periodFrom, periodTo, timeGrouping, timeValue]);
+
+  const fetchGrades = useCallback(async () => {
+    if (!user) return;
+    setLoading(true);
+    setHasMoreGrades(false);
+    setNextGradeCursor(null);
+    try {
+      const url = buildGradesUrl();
+      const data = await fetchJsonWithCache<{ grades?: GradeInfo[]; pagination?: { hasMore?: boolean; nextCursor?: string | null } }>(url, { grades: [] });
       await cacheJson(url, data);
       setGrades(Array.isArray(data.grades) ? data.grades : []);
+      setHasMoreGrades(Boolean(data.pagination?.hasMore));
+      setNextGradeCursor(data.pagination?.nextCursor || null);
     } catch {
-      const url = `/api/grades?schoolId=${user.schoolId}&teacherId=${user.id}${filterCourseId ? `&courseId=${filterCourseId}` : ''}${filterTrimester ? `&trimester=${filterTrimester}` : ''}`;
       setGrades([]);
       toast.error('Impossible de charger les notes : vérifiez la connexion ou les cours attribués.');
     } finally {
       setLoading(false);
     }
-  }, [user, filterCourseId, filterTrimester, periodFrom, periodTo, timeGrouping, timeValue]);
+  }, [user, buildGradesUrl]);
+
+  const loadMoreGrades = useCallback(async () => {
+    if (!nextGradeCursor || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const url = buildGradesUrl(nextGradeCursor);
+      const data = await fetchJsonWithCache<{ grades?: GradeInfo[]; pagination?: { hasMore?: boolean; nextCursor?: string | null } }>(url, { grades: [] });
+      await cacheJson(url, data);
+      setGrades((current) => [...current, ...(Array.isArray(data.grades) ? data.grades : [])]);
+      setHasMoreGrades(Boolean(data.pagination?.hasMore));
+      setNextGradeCursor(data.pagination?.nextCursor || null);
+    } catch {
+      toast.error('Impossible de charger les notes suivantes.');
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [buildGradesUrl, loadingMore, nextGradeCursor]);
 
   const printPeriod = () => {
     if (!grades.length) { toast.error('Aucune note dans cette période.'); return; }
@@ -152,22 +189,45 @@ export default function TeacherGrades() {
   const selectedCourse = courses.find((c) => c.id === filterCourseId) || null;
   const selectedIsSecondary = selectedCourse ? isSecondaryClass(selectedCourse.class ?? null) : false;
   const periodOptions = selectedIsSecondary ? SECONDARY_PERIODS : PRIMARY_TRIMESTERS;
-  const currentScope = timeGrouping !== 'ALL' ? timeGrouping : (selectedIsSecondary ? (filterTrimester.startsWith('P') || filterTrimester.startsWith('EX') ? 'MONTH' : 'SEMESTER') : 'TRIMESTER');
-  const closureKey = timeGrouping !== 'ALL' && timeValue
-    ? timeValue
-    : filterTrimester || '1';
-  const isClosed = closures.some((c) => c.scope === currentScope && c.key === closureKey);
+
+  // ── Clôture : séquence stricte P1 → P2 → 1er semestre → P3 → P4 → 2e semestre ──
+  // Le semestre se clôture depuis l'examen correspondant : EX1 → 1er semestre,
+  // EX2 → 2e semestre (qui clôture toute l'année, examens compris).
+  const periodClosureKey: PeriodClosureKey | null = !selectedIsSecondary
+    ? null
+    : filterTrimester === 'EX1'
+    ? 'S1'
+    : filterTrimester === 'EX2'
+    ? 'S2'
+    : isPeriodClosureKey(filterTrimester)
+    ? filterTrimester
+    : null;
+  const closureTarget = periodClosureKey
+    ? { scope: 'PERIOD', key: periodClosureKey, label: `la ${PERIOD_CLOSURE_LABELS[periodClosureKey].toLowerCase()}` }
+    : timeGrouping !== 'ALL' && timeValue
+    ? { scope: timeGrouping, key: timeValue, label: `la période (${timeGrouping.toLowerCase()} ${timeValue})` }
+    : { scope: 'TRIMESTER', key: filterTrimester || '1', label: `le trimestre ${filterTrimester || '1'}` };
+  const isClosed = closures.some((c) => c.scope === closureTarget.scope && c.key === closureTarget.key);
+  // Une étape déjà clôturée verrouille toutes les étapes suivantes.
+  const blockingPeriod = periodClosureKey ? periodClosureBlocks(closures, periodClosureKey) : null;
+  const isPeriodSealed = isClosed || !!blockingPeriod;
 
   const closeCurrentPeriod = async () => {
-    if (!user?.schoolId || !schoolYearId || isClosed) return;
-    if (!window.confirm(`Voulez-vous vraiment clôturer cette période (${currentScope.toLowerCase()}) ? Les notes ne pourront plus être ajoutées ou modifiées.`)) return;
-    setClosingKey(`${currentScope}:${closureKey}`);
+    if (!user?.schoolId || !schoolYearId || isClosed || blockingPeriod) return;
+    const consequence = closureTarget.key === 'S2'
+      ? ' Clôturer le 2e semestre clôture toute l’année scolaire (examens compris) : plus rien ne pourra être ajouté ou modifié.'
+      : ' Les notes de cette étape ne pourront plus être ajoutées ou modifiées.';
+    if (!window.confirm(`Voulez-vous vraiment clôturer ${closureTarget.label} ?${consequence}`)) return;
+    setClosingKey(`${closureTarget.scope}:${closureTarget.key}`);
     try {
-      const res = await fetch('/api/academic-closures', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ schoolYearId, scope: currentScope, key: closureKey }) });
+      const res = await fetch('/api/academic-closures', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ schoolYearId, scope: closureTarget.scope, key: closureTarget.key }) });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Échec de la clôture');
-      setClosures((prev) => [...prev, { scope: currentScope, key: closureKey }]);
-      toast.success('Période clôturée');
+      setClosures((prev) => [...prev, { scope: closureTarget.scope, key: closureTarget.key }]);
+      const label = periodClosureKey
+        ? PERIOD_CLOSURE_LABELS[periodClosureKey]
+        : `Trimestre ${closureTarget.key}`;
+      toast.success(`${label} clôturé${periodClosureKey?.startsWith('P') ? 'e' : ''}`);
     } catch (error: unknown) { toast.error(error instanceof Error ? error.message : 'Échec de la clôture'); }
     finally { setClosingKey(null); }
   };
@@ -359,6 +419,14 @@ export default function TeacherGrades() {
     }
     if (score < 0 || score > maxScore) {
       toast.error(`La note doit être comprise entre 0 et ${maxScore}`);
+      return;
+    }
+
+    // Une période clôturée (séquence P1 → P2 → 1er semestre → P3 → P4 → 2e semestre)
+    // refuse toute écriture, y compris depuis ce formulaire.
+    const sealedKey = dialogIsSecondary ? periodClosureBlocks(closures, formTrimester) : null;
+    if (sealedKey) {
+      toast.error(`Saisie refusée : ${PERIOD_CLOSURE_LABELS[sealedKey]} est clôturé${sealedKey.startsWith('P') ? 'e' : ''}.`);
       return;
     }
 
@@ -695,10 +763,36 @@ export default function TeacherGrades() {
               <option key={p.value} value={p.value}>{p.label}</option>
             ))}
           </select>
-          <Button type="button" variant={isClosed ? 'secondary' : 'destructive'} onClick={closeCurrentPeriod} disabled={isClosed || !!closingKey} className="gap-2">
+          <Button type="button" variant={isClosed ? 'secondary' : 'destructive'} onClick={closeCurrentPeriod} disabled={isClosed || !!closingKey || !!blockingPeriod || !filterCourseId} className="gap-2">
             <Lock className="h-4 w-4" />
-            {isClosed ? 'Période clôturée' : closingKey ? 'Clôture...' : `Clôturer ${currentScope === 'MONTH' ? 'la période' : currentScope === 'SEMESTER' ? 'le semestre' : 'le trimestre'}`}
+            {isClosed
+              ? 'Déjà clôturé'
+              : blockingPeriod
+              ? `Verrouillé (${PERIOD_CLOSURE_LABELS[blockingPeriod]})`
+              : closingKey
+              ? 'Clôture...'
+              : `Clôturer ${closureTarget.label}`}
           </Button>
+
+          {/* État de la séquence des clôtures (secondaire) */}
+          {selectedIsSecondary && !!filterCourseId && (
+            <div className="w-full flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+              <span className="font-medium">Séquence de clôture :</span>
+              {PERIOD_CLOSURE_SEQUENCE.map((key) => {
+                const closed = closures.some((c) => c.scope === 'PERIOD' && c.key === key);
+                return (
+                  <Badge
+                    key={key}
+                    variant={closed ? 'secondary' : 'outline'}
+                    className={closed ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'opacity-70'}
+                    title={closed ? `${PERIOD_CLOSURE_LABELS[key]} : clôturée` : `${PERIOD_CLOSURE_LABELS[key]} : ouverte`}
+                  >
+                    {closed ? '🔒' : '🔓'} {PERIOD_CLOSURE_LABELS[key]}
+                  </Badge>
+                );
+              })}
+            </div>
+          )}
 
           {!filterCourseId && (
             <div className="w-full sm:ml-auto flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4 text-sm text-muted-foreground">
@@ -750,6 +844,12 @@ export default function TeacherGrades() {
               <CardTitle className="text-base flex items-center gap-2">🟢 Grille de notation rapide</CardTitle>
               <CardDescription>Saisissez les notes. La validation s'effectue automatiquement lorsque vous quittez la case (perte de focus).</CardDescription>
             </CardHeader>
+            {isPeriodSealed && (
+              <div role="status" className="flex items-center gap-2 border-b bg-amber-50 px-4 py-2 text-sm font-medium text-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
+                <Lock className="h-4 w-4 shrink-0" />
+                Période clôturée ({blockingPeriod ? PERIOD_CLOSURE_LABELS[blockingPeriod] : closureTarget.label.replace(/^la |^le /, '')}) : la saisie est verrouillée en lecture seule.
+              </div>
+            )}
             <div className="hidden md:block overflow-x-auto">
               <Table className="text-sm min-w-[700px]">
                 <TableHeader>
@@ -779,6 +879,7 @@ export default function TeacherGrades() {
                             max="20"
                             placeholder="—"
                             className="text-center font-bold text-sm h-10 w-24 mx-auto rounded-lg focus:ring-2 focus:ring-blue-500/20"
+                            disabled={isPeriodSealed}
                             value={score}
                             onChange={(e) => setGridScores({ ...gridScores, [student.id]: e.target.value })}
                             onBlur={() => handleAutoSave(student.id, score, comment)}
@@ -789,6 +890,7 @@ export default function TeacherGrades() {
                           <Input
                             placeholder="Ajouter une appréciation..."
                             className="h-10 rounded-lg text-xs"
+                            disabled={isPeriodSealed}
                             value={comment}
                             onChange={(e) => setGridComments({ ...gridComments, [student.id]: e.target.value })}
                             onBlur={() => handleAutoSave(student.id, score, comment)}
@@ -843,6 +945,7 @@ export default function TeacherGrades() {
                         max="20"
                         placeholder="Note /20"
                         className="text-center font-bold text-sm h-10 rounded-lg"
+                        disabled={isPeriodSealed}
                         value={score}
                         onChange={(e) => setGridScores({ ...gridScores, [student.id]: e.target.value })}
                         onBlur={() => handleAutoSave(student.id, score, comment)}
@@ -851,6 +954,7 @@ export default function TeacherGrades() {
                       <Input
                         placeholder="Appréciation"
                         className="h-10 rounded-lg text-xs"
+                        disabled={isPeriodSealed}
                         value={comment}
                         onChange={(e) => setGridComments({ ...gridComments, [student.id]: e.target.value })}
                         onBlur={() => handleAutoSave(student.id, score, comment)}
@@ -1003,6 +1107,13 @@ export default function TeacherGrades() {
                 </div>
               </ScrollArea>
             </Card>
+          )}
+          {!loading && grades.length > 0 && hasMoreGrades && (
+            <div className="flex justify-center">
+              <Button variant="outline" onClick={loadMoreGrades} disabled={loadingMore}>
+                {loadingMore ? 'Chargement…' : 'Charger les notes suivantes'}
+              </Button>
+            </div>
           )}
         </div>
       )}

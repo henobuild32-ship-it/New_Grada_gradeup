@@ -385,7 +385,7 @@ export default function AdminNotifications() {
                     >
                       <div className="flex items-start gap-3">
                         <div className="flex size-10 shrink-0 items-center justify-center rounded-lg border bg-white">
-                          <Image src="/logo-gradeup.png" alt="GradeUp" width={28} height={28} className="size-7 object-contain" />
+                          <Image src="/logo-gradeup-mark.png" alt="GradeUp" width={28} height={28} className="size-7 rounded object-cover" />
                         </div>
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-2 mb-1 flex-wrap">

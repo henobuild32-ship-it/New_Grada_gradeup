@@ -12,6 +12,8 @@ export interface LocalRecord {
   /** UUID client (ou id serveur si déjà synchronisé). */
   id: string;
   schoolId: string;
+  /** Propriétaire de la copie locale ; les caches ne sont pas partagés entre comptes. */
+  ownerUserId?: string;
   /** Dernière modification connue (epoch ms). */
   updatedAt: number;
   /** Version incrémentale pour la détection de conflit (1 par défaut). */
@@ -47,6 +49,8 @@ export interface OutboxAction {
   /** Méthode HTTP (POST/PUT/DELETE). */
   method: 'POST' | 'PUT' | 'DELETE';
   schoolId: string;
+  /** Compte à l'origine du brouillon ; empêche sa reprise sous un autre compte. */
+  userId?: string;
   /** Rôle de l'utilisateur qui crée l'action (verrouillage serveur). */
   role: string;
   /** Epoch ms de création. */
@@ -98,6 +102,7 @@ export interface PushMutation {
   recordId: string;
   payload: Record<string, unknown>;
   schoolId: string;
+  userId?: string;
   /** Epoch ms côté client. */
   clientUpdatedAt: number;
 }

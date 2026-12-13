@@ -7,8 +7,8 @@
  * - Présences : dernière écriture par séance + élève.
  * - Messages, soumissions de devoirs : append-only, aucun conflit.
  * - Brouillons de leçons : version la plus récente, avec copie de sauvegarde.
- * - Paiements : JAMAIS créés hors ligne côté serveur sans confirmation
- *   (online-only, cf. ONLINE_ONLY_OPERATIONS).
+ * - Paiements : brouillons hors ligne autorisés ; le serveur vérifie toujours
+ *   le rôle, l'école, la clé d'idempotence et attribue le reçu à la synchronisation.
  */
 
 export type ConflictRule =
@@ -43,7 +43,6 @@ export const CONFLICT_RULES: Record<string, ConflictRule> = {
  * poussée depuis l'outbox (et le client doit afficher « Connexion requise »).
  */
 export const ONLINE_ONLY_OPERATIONS: Array<{ entity: string; operation: 'create' | 'update' | 'delete' }> = [
-  { entity: 'payments', operation: 'create' },
   { entity: 'bulletins', operation: 'update' }, // publication/validation officielle
   { entity: 'reportCards', operation: 'update' },
   { entity: 'users', operation: 'delete' },

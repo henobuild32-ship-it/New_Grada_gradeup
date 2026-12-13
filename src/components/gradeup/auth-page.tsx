@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { isInviteCodeWellFormed, isStudentCodeWellFormed, normalizeInviteCode, normalizeStudentCode } from '@/lib/code-format';
 import Image from 'next/image';
-import { LandingPage, type LandingAction } from '@/components/landing/landing-page';
+import type { LandingAction } from '@/components/landing/landing-page';
 import { SiteFooter } from '@/components/landing/site-footer';
 import { useAppStore } from '@/lib/store';
 import { useToast } from '@/hooks/use-toast';
@@ -188,7 +188,7 @@ function AuthBrandPanel({
       <div className="relative z-10 flex items-center gap-4 lg:flex-col lg:items-start lg:gap-7">
         <div className="shrink-0 overflow-hidden rounded-2xl border border-white/10 bg-[#10151c] shadow-2xl shadow-black/30">
           <Image
-            src="/logo-gradeup.png"
+            src="/logo-gradeup-full.png"
             alt="Logo officiel GradeUp"
             width={240}
             height={240}
@@ -233,7 +233,7 @@ export default function AuthPage({ initialView }: { initialView?: LandingAction 
   }, [user, setCurrentPage]);
 
   // Main navigation view state
-  const [view, setView] = useState<'welcome' | 'login' | 'register-school' | 'register-user' | 'forgot'>(initialView ?? 'welcome');
+  const [view, setView] = useState<'entry' | 'create-choice' | 'login' | 'register-school' | 'register-user' | 'forgot'>(initialView ?? 'entry');
 
   // Login form state
   const [loginInviteCode, setLoginInviteCode] = useState('');
@@ -777,27 +777,27 @@ export default function AuthPage({ initialView }: { initialView?: LandingAction 
 
   // En-tête des écrans d'authentification : logo + retour à l'accueil.
   const renderHeader = () => (
-    <header className="sticky top-0 z-40 border-b border-line bg-background/85 backdrop-blur-md">
-      <div className="landing-container flex h-16 items-center justify-between gap-4">
+    <header className="sticky top-0 z-40 border-b border-line bg-background/90 backdrop-blur-md">
+      <div className="landing-container flex min-h-16 items-center justify-between gap-2 py-2 sm:h-16 sm:gap-4 sm:py-0">
         <button
           type="button"
-          onClick={() => setView('welcome')}
-          className="flex items-center gap-3 rounded-md"
+          onClick={() => window.location.assign('/')}
+          className="flex min-w-0 shrink-0 items-center gap-2 rounded-md sm:gap-3"
           aria-label="Retour à l’accueil GradeUp"
         >
-          <span className="overflow-hidden rounded-xl bg-[#111820] ring-1 ring-black/10 dark:ring-white/10">
-            <Image src="/logo-gradeup.png" alt="Logo GradeUp" width={48} height={48} priority className="size-11 object-contain" />
+          <span className="size-10 shrink-0 overflow-hidden rounded-xl bg-[#111820] ring-1 ring-black/10 dark:ring-white/10 sm:size-11">
+            <Image src="/logo-gradeup-mark.png" alt="Logo GradeUp" width={48} height={48} priority className="size-full object-contain" />
           </span>
-          <span className="text-lg font-bold tracking-tight text-foreground">GradeUp</span>
+          <span className="hidden text-lg font-bold tracking-tight text-foreground min-[380px]:inline">GradeUp</span>
         </button>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex min-w-0 shrink items-center justify-end gap-1 sm:gap-1.5">
           {view === 'login' ? (
             <Button
               variant="ghost"
               size="sm"
               onClick={() => setView('register-user')}
-              className="h-10 rounded-lg px-3 text-sm font-semibold"
+              className="h-10 whitespace-nowrap rounded-lg px-2 text-xs font-semibold sm:px-3 sm:text-sm"
             >
               Rejoindre mon école
             </Button>
@@ -806,18 +806,18 @@ export default function AuthPage({ initialView }: { initialView?: LandingAction 
               variant="ghost"
               size="sm"
               onClick={() => setView('login')}
-              className="h-10 rounded-lg px-3 text-sm font-semibold"
+              className="h-10 whitespace-nowrap rounded-lg px-2 text-xs font-semibold sm:px-3 sm:text-sm"
             >
               Se connecter
             </Button>
           )}
           <Button
             size="sm"
-            onClick={() => setView('welcome')}
-            className="h-10 rounded-lg bg-brand px-4 text-sm font-semibold text-brand-foreground hover:bg-brand-hover"
+            onClick={() => window.location.assign('/')}
+            className="h-10 shrink-0 rounded-lg bg-brand px-2.5 text-xs font-semibold text-brand-foreground hover:bg-brand-hover sm:px-4 sm:text-sm"
           >
-            <ArrowLeft className="size-4" />
-            Accueil
+            <ArrowLeft className="size-4 shrink-0" />
+            <span>Accueil</span>
           </Button>
         </div>
       </div>
@@ -825,9 +825,110 @@ export default function AuthPage({ initialView }: { initialView?: LandingAction 
   );
 
   // ---------------------------------------------------------------------------
-  // 1. ACCUEIL (PAGE MARKETING)
-  if (view === 'welcome') {
-    return <LandingPage onAction={setView} />;
+  // 1. PORTE D'ENTRÉE DE L'APPLICATION : connexion ou création de compte.
+  if (view === 'entry' || view === 'create-choice') {
+    const choosingCreation = view === 'create-choice';
+    return (
+      <div className="flex min-h-dvh flex-col bg-[#f3f6fb] text-slate-950 dark:bg-slate-950 dark:text-white">
+        <header className="border-b border-slate-200/80 bg-white/90 backdrop-blur dark:border-white/10 dark:bg-slate-950/90">
+          <div className="mx-auto flex min-h-16 w-full max-w-6xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
+            <a href="/" className="flex min-w-0 items-center gap-2.5 rounded-lg" aria-label="GradeUp, retour au site d’accueil">
+              <Image src="/logo-gradeup-mark.png" alt="Logo GradeUp" width={48} height={48} priority className="size-10 rounded-xl object-contain sm:size-11" />
+              <span className="truncate text-lg font-bold tracking-tight">GradeUp</span>
+            </a>
+            <button
+              type="button"
+              onClick={() => window.location.assign('/')}
+              className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl px-3 text-sm font-semibold text-slate-600 transition hover:bg-slate-100 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-white/10 dark:hover:text-white"
+            >
+              <ArrowLeft className="size-4" />
+              <span className="hidden min-[380px]:inline">Retour au site</span>
+              <span className="min-[380px]:hidden">Accueil</span>
+            </button>
+          </div>
+        </header>
+
+        <main className="flex flex-1 items-center px-4 py-8 sm:px-6 sm:py-12 lg:px-8">
+          <div className="mx-auto grid w-full max-w-5xl items-stretch gap-5 lg:grid-cols-[0.85fr_1.15fr] lg:gap-7">
+            <aside className="relative hidden min-h-[520px] flex-col justify-between overflow-hidden rounded-[30px] bg-[#111820] p-8 text-white shadow-xl shadow-slate-900/10 lg:flex">
+              <div aria-hidden="true" className="pointer-events-none absolute -right-24 -top-24 size-72 rounded-full border border-white/10" />
+              <div aria-hidden="true" className="pointer-events-none absolute -bottom-28 -left-20 size-80 rounded-full border border-white/10" />
+              <div className="relative z-10">
+                <Image src="/logo-gradeup-full.png" alt="Logo officiel GradeUp" width={220} height={220} priority className="size-44 rounded-3xl bg-[#10151c] object-contain p-3" />
+                <p className="mt-8 text-xs font-bold uppercase tracking-[0.2em] text-[#f1c979]">Votre école, simplement</p>
+                <h2 className="mt-3 max-w-sm text-3xl font-bold leading-tight">Tout le suivi scolaire dans un seul espace.</h2>
+                <p className="mt-4 max-w-sm text-sm leading-relaxed text-slate-300">Notes, présences, paiements et échanges, accessibles selon votre rôle.</p>
+              </div>
+              <p className="relative z-10 flex items-center gap-2 text-sm text-slate-300"><ShieldCheck className="size-4 text-emerald-300" /> Accès sécurisé par profil</p>
+            </aside>
+
+            <section className="mx-auto w-full max-w-xl self-center rounded-[28px] border border-slate-200 bg-white p-5 shadow-[0_24px_70px_-40px_rgba(15,23,42,0.35)] dark:border-white/10 dark:bg-slate-900 sm:p-8 lg:p-10">
+              <div className="mb-7">
+                <p className="inline-flex items-center gap-2 rounded-full bg-blue-50 px-3 py-1.5 text-xs font-bold text-blue-800 dark:bg-blue-950/70 dark:text-blue-200">
+                  {choosingCreation ? <School className="size-3.5" /> : <Sparkles className="size-3.5" />}
+                  {choosingCreation ? 'Créer un compte' : 'Bienvenue sur GradeUp'}
+                </p>
+                <h1 className="mt-4 text-2xl font-bold tracking-tight sm:text-3xl">
+                  {choosingCreation ? 'Comment veux-tu commencer ?' : 'Accéder à ton espace scolaire'}
+                </h1>
+                <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+                  {choosingCreation
+                    ? 'Choisis la situation qui correspond à ton école.'
+                    : 'Connecte-toi si tu as déjà un compte, ou crée ton accès en quelques étapes.'}
+                </p>
+              </div>
+
+              <div className="space-y-3">
+                {choosingCreation ? (
+                  <>
+                    <Button type="button" variant="outline" onClick={() => setView('register-school')} className="h-auto min-h-[76px] w-full justify-between rounded-2xl border-slate-200 p-4 text-left hover:border-blue-300 hover:bg-blue-50/60 dark:border-white/10 dark:hover:border-blue-800 dark:hover:bg-blue-950/30">
+                      <span className="flex min-w-0 items-center gap-3">
+                        <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300"><School className="size-5" /></span>
+                        <span className="min-w-0"><span className="block font-bold">Créer mon école</span><span className="mt-1 block whitespace-normal text-xs font-normal leading-relaxed text-slate-600 dark:text-slate-300">Pour la direction qui configure GradeUp pour son établissement.</span></span>
+                      </span>
+                      <ChevronRight className="ml-2 size-5 shrink-0 text-slate-400" />
+                    </Button>
+                    <Button type="button" variant="outline" onClick={() => setView('register-user')} className="h-auto min-h-[76px] w-full justify-between rounded-2xl border-slate-200 p-4 text-left hover:border-blue-300 hover:bg-blue-50/60 dark:border-white/10 dark:hover:border-blue-800 dark:hover:bg-blue-950/30">
+                      <span className="flex min-w-0 items-center gap-3">
+                        <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300"><Users className="size-5" /></span>
+                        <span className="min-w-0"><span className="block font-bold">Rejoindre mon école</span><span className="mt-1 block whitespace-normal text-xs font-normal leading-relaxed text-slate-600 dark:text-slate-300">Pour un élève, un parent ou un membre du personnel avec son code.</span></span>
+                      </span>
+                      <ChevronRight className="ml-2 size-5 shrink-0 text-slate-400" />
+                    </Button>
+                    <button type="button" onClick={() => setView('entry')} className="mt-2 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl px-3 text-sm font-semibold text-slate-600 transition hover:bg-slate-100 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-white/10 dark:hover:text-white">
+                      <ArrowLeft className="size-4" /> Retour au choix précédent
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <Button type="button" onClick={() => setView('login')} className="h-auto min-h-[76px] w-full justify-between rounded-2xl bg-blue-700 p-4 text-left text-white shadow-md shadow-blue-900/10 hover:bg-blue-800">
+                      <span className="flex min-w-0 items-center gap-3">
+                        <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-white/15"><UserCheck className="size-5" /></span>
+                        <span className="min-w-0"><span className="block font-bold">Se connecter</span><span className="mt-1 block whitespace-normal text-xs font-normal leading-relaxed text-blue-100">J’ai déjà un compte GradeUp.</span></span>
+                      </span>
+                      <ArrowRight className="ml-2 size-5 shrink-0" />
+                    </Button>
+                    <Button type="button" variant="outline" onClick={() => setView('create-choice')} className="h-auto min-h-[76px] w-full justify-between rounded-2xl border-slate-200 p-4 text-left hover:border-blue-300 hover:bg-blue-50/60 dark:border-white/10 dark:hover:border-blue-800 dark:hover:bg-blue-950/30">
+                      <span className="flex min-w-0 items-center gap-3">
+                        <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300"><User className="size-5" /></span>
+                        <span className="min-w-0"><span className="block font-bold">Créer un compte</span><span className="mt-1 block whitespace-normal text-xs font-normal leading-relaxed text-slate-600 dark:text-slate-300">Créer une école ou rejoindre un établissement existant.</span></span>
+                      </span>
+                      <ChevronRight className="ml-2 size-5 shrink-0 text-slate-400" />
+                    </Button>
+                  </>
+                )}
+              </div>
+
+              <p className="mt-6 border-t border-slate-100 pt-5 text-center text-xs leading-relaxed text-slate-500 dark:border-white/10 dark:text-slate-400">
+                {choosingCreation ? 'Tu as déjà un compte ?' : 'Ton établissement doit être inscrit pour créer un accès membre.'}{' '}
+                {!choosingCreation && <button type="button" onClick={() => setView('login')} className="font-bold text-blue-700 hover:underline dark:text-blue-300">Se connecter</button>}
+                {choosingCreation && <button type="button" onClick={() => setView('entry')} className="font-bold text-blue-700 hover:underline dark:text-blue-300">Retour</button>}
+              </p>
+            </section>
+          </div>
+        </main>
+      </div>
+    );
   }
 
   // ---------------------------------------------------------------------------

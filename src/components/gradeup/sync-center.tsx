@@ -42,7 +42,7 @@ function formatBytes(n: number): string {
 }
 
 export default function SyncCenter() {
-  const { online, phase, lastSyncAt, lastError, syncNow } = useSyncStore();
+  const { online, phase, lastSyncAt, lastError, syncNow, syncPages, syncRecords, syncCurrentEntity } = useSyncStore();
   const actions = useOutboxList();
   const counts = useOutboxCount();
   const [storage, setStorage] = useState<{ usage: number; quota: number; ratio: number } | null>(null);
@@ -56,7 +56,12 @@ export default function SyncCenter() {
     setBusy(true);
     try {
       await syncNow();
-      toast.success('Synchronisation lancée');
+      const result = useSyncStore.getState();
+      if (result.phase === 'error') {
+        toast.error('Échec de la synchronisation', { description: result.lastError || 'Réessayez lorsque la connexion sera rétablie.' });
+      } else {
+        toast.success('Synchronisation terminée');
+      }
     } finally {
       setBusy(false);
     }
@@ -113,7 +118,13 @@ export default function SyncCenter() {
             <div>
               <p className="text-sm font-semibold">{online ? 'En ligne' : 'Hors ligne'}</p>
               <p className="text-xs text-muted-foreground">
-                {phase === 'syncing' ? 'Synchronisation en cours…' : lastSyncAt ? `Dernière synchro : ${new Date(lastSyncAt).toLocaleTimeString('fr-FR')}` : 'Pas encore synchronisé'}
+                {phase === 'syncing'
+                  ? `En cours · ${syncRecords.toLocaleString('fr-FR')} données · ${syncPages} page(s)${syncCurrentEntity ? ` · ${syncCurrentEntity}` : ''}`
+                  : phase === 'error'
+                    ? 'Échec de la synchronisation'
+                    : lastSyncAt
+                      ? `Dernière synchro : ${new Date(lastSyncAt).toLocaleTimeString('fr-FR')}`
+                      : 'Pas encore synchronisé'}
               </p>
             </div>
           </div>
