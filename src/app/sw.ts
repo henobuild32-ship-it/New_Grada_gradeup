@@ -1,4 +1,3 @@
-import { defaultCache } from "@serwist/next/worker";
 import type { PrecacheEntry, SerwistGlobalConfig } from "serwist";
 import {
   Serwist,
@@ -22,13 +21,13 @@ const serwist = new Serwist({
   precacheEntries: self.__SW_MANIFEST,
   skipWaiting: true,
   clientsClaim: true,
-  navigationPreload: true,
+  navigationPreload: false,
   runtimeCaching: [
     // 1) API : jamais de cache HTTP partagé. Les réponses authentifiées sont
     // privées et le cache par URL pourrait survivre à un changement de compte.
     // Les écrans hors ligne utilisent IndexedDB, partitionné par école/utilisateur.
     {
-      matcher: ({ request }) => new URL(request.url).origin === self.location.origin && new URL(request.url).pathname.startsWith('/api/'),
+      matcher: ({ request }) => new URL(request.url).origin === self.location.origin && new URL(request.url).pathname.startsWith('/api/') && new URL(request.url).pathname !== '/api/notifications/stream',
       handler: new NetworkOnly(),
     },
     // 3) Fichiers lourds (PDF, supports de cours) : cache à la demande (CacheFirst).
@@ -74,7 +73,10 @@ const serwist = new Serwist({
         plugins: [new ExpirationPlugin({ maxEntries: 50, maxAgeSeconds: 7 * 24 * 3600 })],
       }),
     },
-    ...defaultCache,
+    {
+      matcher:({request,url})=>url.origin===self.location.origin && request.destination==='script' && url.pathname.startsWith('/_next/static/'),
+      handler:new CacheFirst({cacheName:'gradeup-scripts',plugins:[new ExpirationPlugin({maxEntries:450,maxAgeSeconds:30*86400})]})
+    },
   ],
 });
 
@@ -96,7 +98,7 @@ serwist.addEventListeners();
 // Supprimer les anciennes réponses d'API privées mises en cache par les
 // versions précédentes du service worker.
 self.addEventListener('activate', (event: any) => {
-  event.waitUntil(caches.delete('gradeup-api-cache'));
+  event.waitUntil(Promise.all([caches.delete('gradeup-api-cache'),caches.delete('apis'),self.registration.navigationPreload?.disable()]));
 });
 
 // --- Background Sync : pousser l'outbox quand le réseau revient ---
@@ -134,11 +136,11 @@ self.addEventListener("push", (event: any) => {
     const title = data.title || "GradeUp";
     const options = {
       body: data.body || "Nouvelle notification de GradeUp.",
-      icon: data.icon || "/icon-192x192.png",
-      badge: data.badge || "/icon-192x192.png",
+      icon: data.icon || "/logo-gradeup.png",
+      badge: data.badge || "/logo-gradeup.png",
       vibrate: [200, 100, 200],
       renotify: true,
-      tag: data.tag || "gradeup-notification",
+      tag: data.tag || data.id || crypto.randomUUID(),
       requireInteraction: true,
       data: data.data || { url: "/" },
       actions: [

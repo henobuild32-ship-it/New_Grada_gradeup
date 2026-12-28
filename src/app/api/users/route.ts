@@ -1,3 +1,4 @@
+import {cardPayment,cardDates} from '@/lib/card-validity';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { db } from '@/lib/db';
@@ -138,6 +139,16 @@ export async function GET(request: NextRequest) {
       ];
     }
 
+    if(searchParams.get('cards')==='1'&&['ADMIN','LECTEUR'].includes(auth.role)){
+      const page=Math.max(0,Math.floor(Number(searchParams.get('page'))||0));
+      if(classId==='UNASSIGNED')where.classEnrollments={none:{}};
+      where.active=true;
+      const school=await db.school.findUniqueOrThrow({where:{id:schoolId},select:{studentCardPriceCdf:true,academicYear:true}});
+      const [total,list]=await Promise.all([db.user.count({where}),db.user.findMany({where,orderBy:[{fullName:'asc'},{id:'asc'}],skip:page*20,take:20,omit:{password:true,parentCode:true,authVersion:true},include:{
+       classEnrollments:{include:{class:true}},payments:{where:cardPayment(schoolId,school.academicYear),select:{id:true},take:1}
+      }})]);
+      return NextResponse.json({total,users:list.map(({payments,...u})=>({...u,cardPaymentConfirmed:!school.studentCardPriceCdf||payments.length>0}))});
+    }
     if (auth.role === 'LECTEUR') {
       const users = await db.user.findMany({
         where,
@@ -169,30 +180,20 @@ export async function GET(request: NextRequest) {
               active: true,
             },
           },
-          ...(role === 'STUDENT' ? {
-            payments: {
-              where: { schoolId, month: 'Carte scolaire', status: 'paid', currency: 'CDF', deletedAt: null },
-              select: { amount: true },
-            },
-          } : {}),
+
+
+
         },
         orderBy: { createdAt: 'desc' },
       });
-      if (role === 'STUDENT') {
-        const school = await db.school.findFirst({ where: { id: auth.schoolId, deletedAt: null }, select: { studentCardPriceCdf: true } });
-        return NextResponse.json({ users: users.map((candidate) => ({
-          ...candidate,
-          cardPaymentConfirmed: !school?.studentCardPriceCdf || candidate.payments.some((payment) => payment.amount === school.studentCardPriceCdf),
-          payments: undefined,
-        })) });
-      }
-      return NextResponse.json({ users });
+      return NextResponse.json({users});
     }
 
     const users = await db.user.findMany({
       where,
       select: {
         id: true,
+        postName:true,
         schoolId: true,
         fullName: true,
         email: auth.role === 'PARENT' ? false : true,
@@ -413,9 +414,7 @@ export async function POST(request: NextRequest) {
         allergies: allergies || '',
         assurance: assurance || '',
         ...(role === 'TEACHER' ? {
-          cardId: `${(fullName.trim().charAt(0) || 'X').toUpperCase()}${Date.now().toString().slice(-8)}`,
-          cardIssuedDate: issued,
-          cardExpiryDate: expiry,
+          ...(role==='TEACHER'?{cardId:crypto.randomUUID(),...cardDates()}:{}),
         } : {}),
         parentId: parentId || null,
         parentCode: parentCodeVal,
@@ -562,8 +561,7 @@ export async function PATCH(request: NextRequest) {
     if (nationality !== undefined) updateData.nationality = nationality;
     if (address !== undefined) updateData.address = address;
     if (parentEmail !== undefined) updateData.parentEmail = parentEmail;
-    if (cardIssuedDate !== undefined) updateData.cardIssuedDate = cardIssuedDate;
-    if (cardExpiryDate !== undefined) updateData.cardExpiryDate = cardExpiryDate;
+
     if (ine !== undefined) updateData.ine = ine;
     if (tuteur !== undefined) updateData.tuteur = tuteur;
     if (contactTuteur !== undefined) updateData.contactTuteur = contactTuteur;

@@ -22,6 +22,14 @@ const MAX_OFFSET = 1_000_000;
  * sur les réseaux mobiles lents. fetch() décompresse automatiquement côté client.
  */
 function syncJson(request: NextRequest, payload: unknown, status = 200): NextResponse {
+  // Send only the identity and timestamp of a removed record.
+  if(payload && typeof payload==='object' && 'entities' in payload && payload.entities) {
+    for(const rows of Object.values(payload.entities) as Record<string,unknown>[][])
+      for(let i=0;i<rows.length;i++){
+        const {id,schoolId,deletedAt,updatedAt,version}=rows[i];
+        if(deletedAt) rows[i]={id,schoolId,deletedAt,updatedAt,version};
+      }
+  }
   const body = JSON.stringify(payload);
   const acceptsGzip = /(?:^|,)\s*gzip(?:\s*;|\s*,|\s*$)/i.test(request.headers.get('accept-encoding') ?? '');
   if (!acceptsGzip) {
@@ -93,8 +101,8 @@ export async function GET(request: NextRequest) {
     // Keep one upper bound for every page. Updates made during a long initial
     // pull will be picked up by the next delta instead of shifting page offsets.
     const cursor = parseSince(searchParams.get('snapshot')) ?? new Date();
-    const pageArgs = { skip: offset, take: SYNC_PULL_PAGE_SIZE, orderBy: { id: 'asc' as const } };
-    const eventPageArgs = { skip: offset, take: SYNC_PULL_PAGE_SIZE, orderBy: [{ startsAt: 'asc' as const }, { id: 'asc' as const }] };
+    const pageArgs = { skip: offset, take: SYNC_PULL_PAGE_SIZE + (searchParams.has('entity') ? 1 : 0), orderBy: { id: 'asc' as const } };
+    const eventPageArgs = { skip: offset, take: pageArgs.take, orderBy: [{ startsAt: 'asc' as const }, { id: 'asc' as const }] };
     const schoolId = auth.schoolId;
     const role = auth.role;
     const userId = auth.userId;
@@ -108,12 +116,12 @@ export async function GET(request: NextRequest) {
     const where = (extra: Record<string, unknown> = {}) => ({
       schoolId,
       updatedAt: { ...(since ? { gt: since } : {}), lte: cursor },
-      deletedAt: null,
+      ...(since ? {} : {deletedAt:null}),
       ...extra,
     });
 
     const entities: Record<string, unknown[]> = {};
-    const userSelect = { id: true, schoolId: true, fullName: true, email: true, role: true, photoUrl: true, parentId: true, phone: true, gender: true, birthDate: true, matricule: true, isTitulaire: true, active: true, version: true, updatedAt: true };
+    const userSelect = { id:true,schoolId:true,fullName:true,role:true,gender:true,matricule:true,active:true,version:true,updatedAt:true,deletedAt:true };
 
     const requestedEntity = searchParams.get('entity');
     if (requestedEntity) {
@@ -130,24 +138,25 @@ export async function GET(request: NextRequest) {
         case 'submissions': entities.submissions = await db.submission.findMany({ where: { schoolId, submittedAt: { ...(since ? { gt: since } : {}), lte: cursor } }, ...pageArgs }); break;
         case 'lessons': entities.lessons = await db.lesson.findMany({ where: where(), ...pageArgs }); break;
         case 'bulletins': entities.bulletins = await db.bulletin.findMany({ where: where(), ...pageArgs }); break;
-        case 'payments': entities.payments = await db.payment.findMany({ where: where(), ...pageArgs }); break;
+      case 'payments': return syncJson(request,{error:'Données réservées à la caisse.'},403);
         case 'messages': entities.messages = await db.message.findMany({ where: { schoolId, deletedAt: null, OR: [{ senderId: userId }, { recipientId: userId }], createdAt: { ...(since ? { gt: since } : {}), lte: cursor } }, ...pageArgs }); break;
         case 'notifications': entities.notifications = await db.notification.findMany({ where: { schoolId, deletedAt: null, OR: [{ userId }, { userId: null }], createdAt: { ...(since ? { gt: since } : {}), lte: cursor } }, ...pageArgs }); break;
         case 'schedules': entities.schedules = await db.courseSchedule.findMany({ where: where(), ...pageArgs }); break;
         case 'resources': entities.resources = await db.ressource.findMany({ where: where(), ...pageArgs }); break;
         case 'periods': entities.periods = await db.period.findMany({ where: where(), ...pageArgs }); break;
-        case 'fees': entities.fees = await db.fee.findMany({ where: where(), ...pageArgs }); break;
-        case 'installments': entities.installments = await db.installment.findMany({ where: where(), ...pageArgs }); break;
+      case 'fees': return syncJson(request,{error:'Données réservées à la caisse.'},403);
+      case 'installments': return syncJson(request,{error:'Données réservées à la caisse.'},403);
         case 'events': entities.events = await db.event.findMany({ where: where(), ...eventPageArgs }); break;
         case 'absenceJustifications': entities.absenceJustifications = await db.absenceJustification.findMany({ where: where(), ...pageArgs }); break;
         case 'gradeSnapshots': entities.gradeSnapshots = await db.gradeSnapshot.findMany({ where: { schoolId, createdAt: { ...(since ? { gt: since } : {}), lte: cursor } }, ...pageArgs }); break;
         default: return syncJson(request, { error: 'Entité de synchronisation inconnue.' }, 400);
       }
       const records = entities[requestedEntity] ?? [];
+      entities[requestedEntity]=records.slice(0,SYNC_PULL_PAGE_SIZE);
       return syncJson(request, {
         cursor: cursor.toISOString(),
         entityPaging: true,
-        hasMore: records.length === SYNC_PULL_PAGE_SIZE,
+        hasMore: records.length > SYNC_PULL_PAGE_SIZE,
         entities,
         counts: Object.fromEntries(Object.entries(entities).map(([key, rows]) => [key, rows.length])),
       });
@@ -167,14 +176,14 @@ export async function GET(request: NextRequest) {
         db.submission.findMany({ where: { schoolId, submittedAt: { ...(since ? { gt: since } : {}), lte: cursor } }, ...pageArgs }),
         db.lesson.findMany({ where: where(), ...pageArgs }),
         db.bulletin.findMany({ where: where(), ...pageArgs }),
-        db.payment.findMany({ where: where(), ...pageArgs }),
+        [],
         db.message.findMany({ where: { schoolId, deletedAt: null, OR: [{ senderId: userId }, { recipientId: userId }], createdAt: { ...(since ? { gt: since } : {}), lte: cursor } }, ...pageArgs }),
         db.notification.findMany({ where: { schoolId, deletedAt: null, OR: [{ userId }, { userId: null }], createdAt: { ...(since ? { gt: since } : {}), lte: cursor } }, ...pageArgs }),
         db.courseSchedule.findMany({ where: where(), ...pageArgs }),
         db.ressource.findMany({ where: where(), ...pageArgs }),
         db.period.findMany({ where: where(), ...pageArgs }),
-        db.fee.findMany({ where: where(), ...pageArgs }),
-        db.installment.findMany({ where: where(), ...pageArgs }),
+        [],
+        [],
         db.event.findMany({ where: where(), ...eventPageArgs }),
         db.absenceJustification.findMany({ where: where(), ...pageArgs }),
         db.gradeSnapshot.findMany({ where: { schoolId, createdAt: { ...(since ? { gt: since } : {}), lte: cursor } }, ...pageArgs }),
@@ -249,7 +258,7 @@ export async function GET(request: NextRequest) {
       }),
       db.schoolClass.findMany({ where: where({ id: { in: scopedClassIds } }), ...pageArgs }),
       coursesPromise,
-      db.grade.findMany({ where: where(role === 'TEACHER' ? { teacherId: userId } : { studentId: { in: scopedStudentIds } }), ...pageArgs }),
+      db.grade.findMany({ where: where(role === 'TEACHER' ? { teacherId: userId } : { studentId: { in: scopedStudentIds },status:'VALIDATED' }), ...pageArgs }),
       role === 'TEACHER'
         ? db.homework.findMany({ where: where({ teacherId: userId }), ...pageArgs })
         : scopedCourseIdsPromise.then((courseIds) => db.homework.findMany({ where: where({ courseId: { in: courseIds } }), ...pageArgs })),
@@ -276,7 +285,7 @@ export async function GET(request: NextRequest) {
       scopedCourseIdsPromise.then((courseIds) => db.courseSchedule.findMany({ where: where({ courseId: { in: courseIds } }), ...pageArgs })),
       db.ressource.findMany({ where: where(role === 'ADMIN' ? {} : resourceScope), ...pageArgs }),
       db.period.findMany({ where: where(), ...pageArgs }),
-      db.fee.findMany({ where: where(), ...pageArgs }),
+      role==='TEACHER' ? [] : db.fee.findMany({where:where(),...pageArgs}),
       role === 'PARENT'
         ? db.installment.findMany({ where: where({ studentId: { in: scopedStudentIds } }), ...pageArgs })
         : role === 'STUDENT'

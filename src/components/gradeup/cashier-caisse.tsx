@@ -228,12 +228,17 @@ export default function CashierCaisse() {
   }
 
   const classInfo = selected?.classEnrollments?.[0]?.class;
-  const totalPaid = useMemo(
-    () => payments.filter((payment) => payment.status === 'paid').reduce((sum, payment) => sum + Number(payment.amount || 0), 0),
-    [payments],
-  );
-  const remaining = Math.max(0, Number(classInfo?.fees || 0) - totalPaid);
   const currency = user?.school?.currency || 'USD';
+  const totals = useMemo(() => {
+    const sums = new Map<string,number>();
+    for(const p of payments) if(p.status==='paid'){
+      const unit=p.currency||currency;
+      sums.set(unit,(sums.get(unit)||0)+Number(p.amount));
+    }
+    return [...sums].map(([unit,amount])=>formatAmount(amount,unit)).join(' · ') || formatAmount(0,currency);
+  },[payments,currency]);
+  const tuition = payments.reduce((sum,p)=>p.status==='paid' && (p.currency||currency)===currency && p.month!=='Carte scolaire' ? sum+Number(p.amount) : sum,0);
+  const remaining = Math.max(0,Number(classInfo?.fees||0)-tuition);
 
   async function savePayment() {
     const parsedAmount = Number(amount);
@@ -398,7 +403,7 @@ export default function CashierCaisse() {
                 <h2 className="mt-1 break-words text-lg font-bold text-slate-900 sm:text-xl">{selected.fullName}</h2>
                 <p className="truncate text-sm text-slate-500">{classInfo?.name || 'Classe inconnue'}</p>
                 <div className="mt-4 grid grid-cols-2 gap-2 sm:gap-3">
-                  <div className="min-w-0 rounded-xl bg-emerald-50 p-3 sm:rounded-2xl sm:p-4"><p className="text-xs text-emerald-700">Total confirmé</p><strong className="mt-1 block break-words text-base text-emerald-900 sm:text-lg">{formatAmount(totalPaid, currency)}</strong></div>
+                  <div className="min-w-0 rounded-xl bg-emerald-50 p-3 sm:rounded-2xl sm:p-4"><p className="text-xs text-emerald-700">Total confirmé</p><strong className="mt-1 block break-words text-base text-emerald-900 sm:text-lg">{totals}</strong></div>
                   <div className="min-w-0 rounded-xl bg-amber-50 p-3 sm:rounded-2xl sm:p-4"><p className="text-xs text-amber-700">Reste estimé</p><strong className="mt-1 block break-words text-base text-amber-900 sm:text-lg">{formatAmount(remaining, currency)}</strong></div>
                 </div>
               </div>

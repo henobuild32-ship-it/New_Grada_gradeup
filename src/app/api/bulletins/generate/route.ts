@@ -1,3 +1,4 @@
+import { attendanceWindows, officialGrades, officialYear } from '@/lib/business/official-grades';
 import { NextRequest } from 'next/server';
 import { z } from 'zod';
 import { db } from '@/lib/db';
@@ -31,6 +32,8 @@ export async function POST(req: NextRequest) {
       : await db.schoolYear.findFirst({ where: { schoolId: auth.schoolId, status: 'OPEN' }, select: { year: true } });
     if (!schoolYear?.year) throw new ApiError('Aucune année scolaire ouverte n’est configurée.', 409, 'NO_OPEN_SCHOOL_YEAR');
     const academicYear = schoolYear.year;
+    const year = await officialYear(auth.schoolId, academicYear);
+    if(year.status !== 'OPEN') throw new ApiError('Année verrouillée.',409,'YEAR_LOCKED');
 
     const enrollments = await db.enrolledClass.findMany({
       where: { classId, class: { schoolId: auth.schoolId }, user: { schoolId: auth.schoolId, role: 'STUDENT', active: true, deletedAt: null } },
@@ -44,8 +47,7 @@ export async function POST(req: NextRequest) {
       where: {
         schoolId: auth.schoolId,
         studentId: { in: studentIds },
-        trimester: String(term),
-        deletedAt: null,
+        ...officialGrades(year.id, String(term)),
         course: { is: { schoolId: auth.schoolId, classId } },
       },
       include: { course: { select: { id: true, name: true, coefficient: true, maxScore: true } } },
@@ -57,9 +59,9 @@ export async function POST(req: NextRequest) {
       throw new ApiError(`Bulletins non générés : notes manquantes pour ${names.join(', ')}.`, 422, 'GRADES_MISSING');
     }
 
-    const ranking = await computeClassRanking(auth.schoolId, classId, { trimester: String(term) });
+    const ranking = await computeClassRanking(auth.schoolId, classId, { schoolYearId: year.id, trimester: String(term) });
     const attendanceRows = await db.attendance.findMany({
-      where: { schoolId: auth.schoolId, studentId: { in: studentIds }, deletedAt: null },
+      where: { schoolId: auth.schoolId, studentId: { in: studentIds }, deletedAt: null, course: { classId }, OR: await attendanceWindows(auth.schoolId,year,Number(term)) },
       select: { studentId: true, status: true },
     });
     const now = new Date();
@@ -68,7 +70,7 @@ export async function POST(req: NextRequest) {
 
     for (const enrollment of enrollments) {
       const studentId = enrollment.user.id;
-      const average = await computeStudentAverage(auth.schoolId, studentId, { trimester: String(term), classId });
+      const average = await computeStudentAverage(auth.schoolId, studentId, { schoolYearId: year.id, trimester: String(term), classId });
       const rank = ranking.find((row) => row.studentId === studentId)?.rank ?? null;
       const studentGrades = gradeRows.filter((grade) => grade.studentId === studentId);
       const gradesSnapshot = studentGrades.map((grade) => ({

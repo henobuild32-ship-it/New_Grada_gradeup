@@ -32,6 +32,9 @@ interface PushMutation {
  * `^/api/...` = chemin exact ; `[id]` = segment dynamique.
  */
 const ALLOWED: Array<{ pattern: RegExp; methods: string[] }> = [
+  { pattern: /^\/api\/sync\/roster$/,methods:['POST'] },
+  { pattern: /^\/api\/presence\/scan$/,methods:['POST'] },
+  { pattern: /^\/api\/attendance\/reports$/,methods:['POST'] },
   { pattern: /^\/api\/attendance\/batch$/, methods: ['POST'] },
   { pattern: /^\/api\/payments$/, methods: ['POST'] },
   { pattern: /^\/api\/grades$/, methods: ['POST'] },
@@ -167,7 +170,8 @@ export async function POST(request: NextRequest) {
         }
 
         // 5) Enregistrer dans le registre d'idempotence.
-        await db.syncOperation.create({
+        if(response.ok) await db.syncOperation.createMany({
+          skipDuplicates:true,
           data: {
             operationId: clientMutationId,
             userId: auth.userId,

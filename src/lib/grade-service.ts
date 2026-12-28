@@ -81,7 +81,7 @@ export async function ensureQuickEvaluation(params: {
     const mark = await db.cahierMark.findFirst({
       where: {
         studentId: params.studentId,
-        evaluation: { schoolId, classId, courseId, trimester: period, deletedAt: null },
+        evaluation: { schoolId, classId, courseId, schoolYearId,trimester: period, deletedAt: null },
       },
       orderBy: { evaluation: { date: 'desc' } },
       select: { evaluationId: true },
@@ -103,7 +103,7 @@ export async function ensureQuickEvaluation(params: {
       classId,
       courseId,
       teacherId,
-      trimester: period,
+      trimester: period,schoolYearId,
       title,
       deletedAt: null,
     },
@@ -162,13 +162,14 @@ export async function recomputeStudentPeriodGrade(params: {
   teacherId?: string;
   comment?: string;
 }) {
-  const { schoolId, schoolYearId, courseId, studentId, period, comment } = params;
+  const { schoolId, courseId, studentId, period, comment } = params;
+  const schoolYearId = params.schoolYearId || await activeSchoolYearId(schoolId);
 
   const studentMarks = await db.cahierMark.findMany({
     where: {
       studentId,
       evaluation: {
-        courseId,
+        schoolId,deletedAt:null,courseId,
         trimester: period,
         ...(schoolYearId ? { schoolYearId } : {}),
       },
@@ -245,7 +246,7 @@ export async function recomputeStudentPeriodGrade(params: {
       where: { id: existingGrade.id },
       data: {
         score: averagePeriodScore,
-        maxScore: periodMaxScore,
+        maxScore: periodMaxScore, status: 'DRAFT', validatedAt: null, validatedById: null,
         teacherId,
         ...(schoolYearId ? { schoolYearId } : {}),
         evaluationDate: studentMarks.reduce((latest, mark) => mark.evaluation.date > latest ? mark.evaluation.date : latest, studentMarks[0].evaluation.date),

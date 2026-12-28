@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
-import { authenticateRequest, AuthError } from '@/lib/auth/authenticate';
+import { authenticateRequestActive, AuthError } from '@/lib/auth/authenticate';
 import { auditFromRequest } from '@/lib/api/audit';
 
 function extractCardCode(value: string) {
@@ -13,58 +13,52 @@ function extractCardCode(value: string) {
   return text;
 }
 
-/** POST /api/presence/scan — pointage par QR depuis le panneau admin. */
-export async function POST(request: NextRequest) {
-  try {
-    const auth = await authenticateRequest(request);
-    if (auth.role !== 'ADMIN') return NextResponse.json({ error: 'Pointage QR réservé à l’administration.' }, { status: 403 });
-    const body = await request.json();
-    const rawCode = typeof body?.code === 'string' ? body.code : '';
-    const code = extractCardCode(rawCode);
-    if (!code || code.length > 200) return NextResponse.json({ error: 'Code QR invalide.' }, { status: 400 });
+import {assertYearOpen} from '@/lib/year-status';
+import {validCard,cardPayment} from '@/lib/card-validity';
 
-    const scannedUser = await db.user.findFirst({
-      where: {
-        schoolId: auth.schoolId,
-        active: true,
-        deletedAt: null,
-        role: { in: ['STUDENT', 'TEACHER'] },
-        OR: [{ id: code }, { matricule: code }, { cardId: code }],
-      },
-      select: { id: true, fullName: true, role: true, parentId: true },
-    });
-    if (!scannedUser) return NextResponse.json({ error: 'Carte inconnue, inactive ou rattachée à un autre établissement.' }, { status: 404 });
-
-    const now = new Date();
-    const dateKey = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const existing = await db.presence.findFirst({
-      where: { schoolId: auth.schoolId, userId: scannedUser.id, date: dateKey, deletedAt: null },
-      select: { id: true, statut: true, heureArrivee: true },
-    });
-    if (existing) return NextResponse.json({ duplicate: true, user: scannedUser, presence: existing }, { status: 409 });
-
-    const presence = await db.presence.create({
-      data: { schoolId: auth.schoolId, userId: scannedUser.id, date: dateKey, heureArrivee: now, statut: 'PRESENT' },
-    }).catch((error: unknown) => {
-      if (typeof error === 'object' && error !== null && 'code' in error && (error as { code?: unknown }).code === 'P2002') return null;
-      throw error;
-    });
-    if (!presence) {
-      return NextResponse.json({ duplicate: true, user: scannedUser, error: 'Pointage déjà enregistré.' }, { status: 409 });
-    }
-
-    await auditFromRequest(request, {
-      schoolId: auth.schoolId,
-      userId: auth.userId,
-      action: 'PRESENCE_QR_SCAN',
-      entity: 'Presence',
-      entityId: presence.id,
-      after: { userId: scannedUser.id, role: scannedUser.role, status: 'PRESENT' },
-    });
-
-    return NextResponse.json({ success: true, user: scannedUser, presence }, { status: 201 });
-  } catch (error: unknown) {
-    if (error instanceof AuthError) return NextResponse.json({ error: error.message }, { status: error.status });
-    return NextResponse.json({ error: 'Pointage QR impossible.' }, { status: 500 });
-  }
+export async function POST(request:NextRequest){
+ const error=(error:string,status:number)=>NextResponse.json({error},{status});
+ try{
+ const auth=await authenticateRequestActive(request);
+ const {schoolId,userId}=auth;
+ const teaching=auth.role==='TEACHER';
+ if(!teaching&&auth.role!=='ADMIN')return error('Pointage non autorisé.',403);
+ const body=await request.json();
+ const code=extractCardCode(typeof body.code==='string'?body.code:'');
+ if(!code||code.length>200)return error('QR invalide.',400);
+ const courseId=typeof body.courseId==='string'?body.courseId:'';
+ if(teaching&&!courseId)return error('Choisissez un cours.',400);
+ const course=courseId?await db.course.findFirst({where:{id:courseId,schoolId,deletedAt:null,...(teaching?{teacherId:userId}:{})}}):null;
+ if(courseId&&!course)return error('Cours non attribué.',403);
+ const now=new Date();
+ const at=typeof body.scannedAt==='number'?new Date(body.scannedAt):now;
+ if(!Number.isFinite(at.getTime())||at.getTime()>Date.now()+120000||Date.now()-at.getTime()>7*86400000)return error('Date du pointage hors délai. Vérifiez manuellement cet appel.',422);
+ const date=at.toLocaleDateString('sv-SE',{timeZone:'Africa/Kinshasa'});
+ const dateKey=new Date(date+'T00:00:00Z');
+ try{await assertYearOpen(schoolId)}catch{return error('Année scolaire verrouillée.',403)}
+ const person=await db.user.findFirst({where:{cardId:code,schoolId,active:true,deletedAt:null,role:course?'STUDENT':{in:['STUDENT','TEACHER']},
+ ...(course?{classEnrollments:{some:{classId:course.classId}}}:{})},select:{id:true,role:true,fullName:true,cardId:true,cardIssuedDate:true,cardExpiryDate:true,school:{select:{academicYear:true,studentCardPriceCdf:true}}}});
+ if(!person)return error('Carte inconnue ou hors de cette classe.',404);
+ if(!validCard(person,date))return error('Carte expirée ou pas encore valide.',403);
+ if(person.role==='STUDENT'&&person.school.studentCardPriceCdf>0&&!await db.payment.count({where:{...cardPayment(schoolId,person.school.academicYear),studentId:person.id}}))return error('Carte sans règlement confirmé.',403);
+ const user={id:person.id,role:person.role,fullName:person.fullName};
+ const duplicate=()=>NextResponse.json({duplicate:true,user,error:'Pointage déjà enregistré.'},{status:body.replaySafe?200:409});
+ const saved=await db.$transaction(async tx=>{
+ const where={userId_date:{userId:user.id,date:dateKey}};
+ const daily=await tx.presence.findUnique({where});
+ if(course){
+ const key={studentId_date_courseId:{studentId:user.id,date,courseId}};
+ const row=await tx.attendance.findUnique({where:key});
+ if(row?.status==='present'&&!row.deletedAt)return null;
+ const data={status:'present',reason:'',teacherId:userId,source:'QR',deletedAt:null};
+ await tx.attendance.upsert({where:key,create:{schoolId,studentId:user.id,date,courseId,...data},update:{...data,version:{increment:1}}});
+ }else if(daily?.statut==='PRESENT'&&!daily.deletedAt)return null;
+ if(daily?.statut==='PRESENT'&&!daily.deletedAt)return daily;
+ const data={statut:'PRESENT',heureArrivee:at,deletedAt:null,validePar:userId};
+ return tx.presence.upsert({where,create:{schoolId,userId:user.id,date:dateKey,...data},update:data});
+ },{isolationLevel:'Serializable'}).catch(err=>{if(err.code==='P2002')return null; throw err});
+ if(!saved)return duplicate();
+ await auditFromRequest(request,{schoolId,userId,action:'PRESENCE_QR_SCAN',entity:'Presence',entityId:saved.id,after:{courseId,date,userId:user.id,status:'PRESENT'}});
+ return NextResponse.json({success:true,user,presence:saved},{status:201});
+ }catch(err){return err instanceof AuthError?error(err.message,err.status):error('Pointage non confirmé. Réessayez.',500)}
 }

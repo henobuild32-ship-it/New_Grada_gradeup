@@ -150,7 +150,7 @@ export async function PUT(
       } else {
         await db.grade.update({
           where: { id },
-          data: { score: newScore, maxScore: newMax },
+          data: {score:newScore,maxScore:newMax,status:'DRAFT',validatedAt:null,validatedById:null},
         });
       }
 
@@ -184,6 +184,7 @@ export async function PUT(
     const grade = await db.grade.update({
       where: { id },
       data: {
+        status:'DRAFT',validatedAt:null,validatedById:null,
         ...(score !== undefined && { score: parseFloat(score) }),
         ...(maxScore !== undefined && { maxScore: parseFloat(maxScore) }),
         ...(trimester !== undefined && { trimester }),
@@ -264,6 +265,7 @@ export async function PATCH(
     if (body.status === 'VALIDATED' && auth.role !== 'ADMIN') {
       return NextResponse.json({ error: 'Seul un administrateur peut valider une note' }, { status: 403 });
     }
+    await assertYearOpen(grade.schoolId);
     const updated = await db.grade.update({
       where: { id },
       data: {
@@ -271,6 +273,7 @@ export async function PATCH(
         ...(body.status === 'VALIDATED' ? { validatedAt: new Date(), validatedById: auth.userId } : { validatedAt: null, validatedById: null }),
       },
     });
+    if(body.status==='VALIDATED')await syncStudentReport(updated.schoolId,updated.studentId,periodToTrimester(updated.trimester));
     return NextResponse.json({ grade: updated });
   } catch (error: unknown) {
     if (error instanceof AuthError) return NextResponse.json({ error: error.message }, { status: error.status });

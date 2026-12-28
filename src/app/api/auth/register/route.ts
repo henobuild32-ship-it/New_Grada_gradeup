@@ -182,9 +182,12 @@ export async function POST(request: NextRequest) {
 
       const code = await generateUniqueInviteCode();
 
+      const now=new Date();
+      const start=now.getUTCFullYear()-(now.getUTCMonth()<8?1:0);
+      const academicYear=start+'-'+(start+1);
       const school = await db.school.create({
         data: {
-          name: schoolName,
+          name: schoolName,academicYear,years:{create:{year:academicYear,status:'OPEN'}},
           email: normalizedEmail,
           password: await hashPassword(requestPassword),
           inviteCode: code,

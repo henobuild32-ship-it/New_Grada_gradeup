@@ -1,6 +1,9 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import PresenceQrScanner from './presence-qr-scanner'
+import {printSheet} from './attendance-sheet'
+import {studentName} from '@/lib/card-validity'
 import { useAppStore } from '@/lib/store';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -20,7 +23,7 @@ import type { UserInfo, AttendanceInfo, CourseInfo, AttendanceStatus } from '@/l
 interface StudentAttendance {
   studentId: string;
   studentName: string;
-  status: AttendanceStatus;
+  status: AttendanceStatus|'pending';
   reason: string;
   existingId?: string;
 }
@@ -34,7 +37,7 @@ export default function TeacherAttendance() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [selectedCourseId, setSelectedCourseId] = useState('');
-  const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split('T')[0]);
+  const [selectedDate,setSelectedDate]=useState(()=>new Date().toLocaleDateString('sv-SE',{timeZone:'Africa/Kinshasa'}));
 
   useEffect(() => { if (!user) return; fetchCourses(); }, [user]);
 
@@ -60,7 +63,7 @@ export default function TeacherAttendance() {
       const attendanceList = Array.isArray(attendanceData.attendance) ? attendanceData.attendance : (Array.isArray(attendanceData) ? attendanceData : []);
       const mergedAttendance: StudentAttendance[] = studentsList.map((student: UserInfo) => {
         const existing = attendanceList.find((a: AttendanceInfo) => a.studentId === student.id);
-        return { studentId: student.id, studentName: student.fullName, status: existing?.status || 'present', reason: existing?.reason || '', existingId: existing?.id };
+        return {studentId:student.id,studentName:studentName(student),status:existing?.status||'pending',reason:existing?.reason||'',existingId:existing?.id};
       });
       setStudents(studentsList);
       setAttendance(mergedAttendance);
@@ -75,16 +78,24 @@ export default function TeacherAttendance() {
     setAttendance((prev) => prev.map((a) => a.studentId === studentId ? { ...a, reason } : a));
   };
 
-  const handleSave = async () => {
+  const handleSave = async (send=false) => {
     if (!user || !selectedCourseId) return;
     setSaving(true);
     try {
+      if(attendance.some(a=>a.status==='pending')){toast.error('Précisez le statut des élèves non pointés.');return}
       const records = attendance.map((r) => ({ studentId: r.studentId, status: r.status, reason: r.reason }));
       const res = await queueOrFetch('/api/attendance/batch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ schoolId: user.schoolId, courseId: selectedCourseId, teacherId: user.id, date: selectedDate, records }),
       });
+      if(res&&!res.ok){toast.error((await res.json()).error||'Échec de l’appel');return}
+      if(send){
+        const report=await queueOrFetch('/api/attendance/reports',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({courseId:selectedCourseId,date:selectedDate})});
+        if(!report)toast.info('Feuille en attente de synchronisation.');
+        else if(!report.ok){toast.error((await report.json()).error);return}
+        else toast.success('Feuille transmise à la direction.');
+      }
       if (!res) {
         toast.info('Présences enregistrées hors ligne. Synchronisation au retour du réseau.');
         return;
@@ -131,6 +142,10 @@ export default function TeacherAttendance() {
 
   if (!user) return null;
 
+  const course=courses.find(c=>c.id===selectedCourseId);
+  const cls=course?.class;
+  const sheet={school:user?.school?.name||'',year:user?.school?.academicYear||'',group:[cls?.name,cls?.level,cls?.cycle,cls?.section,cls?.option].filter(Boolean).join(' / '),subject:course?.name||'',teacher:user?studentName(user):'',date:selectedDate,
+    rows:attendance.map(r=>{const s=students.find(s=>s.id===r.studentId);return {name:r.studentName,number:s?.matricule||'',gender:s?.gender||'',status:r.status}})};
   return (
     <div className="space-y-6 animate-fade-in pb-24">
       {/* Page Header */}
@@ -172,6 +187,16 @@ export default function TeacherAttendance() {
               </div>
             </CardContent>
           </Card>
+
+      {user&&course&&attendance.length>0&&<section className="mb-4 space-y-3">
+        {selectedDate===new Date().toLocaleDateString('sv-SE',{timeZone:'Africa/Kinshasa'})&&<PresenceQrScanner key={course.id} courseId={course.id} schoolId={user.schoolId} onRecorded={id=>setAttendance(prev=>prev.map(r=>r.studentId===id?{...r,status:'present',reason:''}:r))}/>}
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" onClick={()=>void printSheet(sheet)}>Télécharger le PDF</Button>
+          <Button variant="outline" onClick={()=>void printSheet(sheet,true)}>Imprimer</Button>
+          <Button disabled={saving} onClick={()=>void handleSave(true)}>Envoyer à la direction</Button>
+        </div>
+        <p className="text-sm">{attendance.filter(r=>r.status==='pending').length} élève(s) non pointé(s). L’envoi enregistre l’appel et transmet une copie datée à la direction.</p>
+      </section>}
 
           {/* Stats Row */}
           {selectedCourseId && attendance.length > 0 && (
@@ -222,7 +247,7 @@ export default function TeacherAttendance() {
                         <div className={`w-9 h-9 rounded-full flex items-center justify-center text-sm font-bold text-white shadow-sm ${record.status === 'present' ? 'bg-emerald-500' : record.status === 'absent' ? 'bg-red-500' : record.status === 'justified' ? 'bg-purple-500' : 'bg-amber-500'}`}>
                           {record.studentName.charAt(0)}
                         </div>
-                        <p className="font-semibold text-sm text-foreground">{record.studentName}</p>
+                        <p className="font-semibold text-sm text-foreground">{record.studentName} {record.status==='pending'&&<small>• Non pointé</small>}</p>
                       </div>
                       {record.status !== 'present' && (
                         <Input placeholder="Raison de l'absence ou du retard..." className="mt-2 h-9 text-xs focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all rounded-lg bg-background" value={record.reason} onChange={(e) => updateReason(record.studentId, e.target.value)} />
@@ -302,7 +327,7 @@ export default function TeacherAttendance() {
               </Button>
               <Button 
                 className="flex-1 lg:flex-none bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 h-12 lg:h-10 rounded-xl text-white font-bold shadow-lg" 
-                onClick={handleSave} 
+                onClick={()=>void handleSave()}
                 disabled={saving}
               >
                 <Save className="h-4 w-4 mr-1.5 inline-block" />

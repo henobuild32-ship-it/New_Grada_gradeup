@@ -265,19 +265,19 @@ function SectionedMessageBlock({ text }: { text: string }) {
           <div key={sec.id} className="border border-white/10 rounded-2xl bg-white/5 overflow-hidden shadow-sm">
             <div className="flex items-center justify-between px-3 py-2 bg-white/5 border-b border-white/5">
               <span className="text-xs font-bold text-indigo-300 flex items-center gap-1.5">
-                📌 {sec.title} <span className="text-[10px] text-white/40 font-normal">({sec.content.length} chars)</span>
+                📌 {sec.title} <span className="text-[10px] text-white/65 font-normal">({sec.content.length} chars)</span>
               </span>
               <div className="flex items-center gap-1">
                 <button
                   onClick={() => copySection(sec.content)}
-                  className="p-1 text-white/40 hover:text-white rounded-lg hover:bg-white/10 text-xs"
+                  className="p-1 text-white/65 hover:text-white rounded-lg hover:bg-white/10 text-xs"
                   title="Copier la section"
                 >
                   <Copy className="w-3.5 h-3.5" />
                 </button>
                 <button
                   onClick={() => toggleSection(sec.id)}
-                  className="p-1 text-white/40 hover:text-white rounded-lg hover:bg-white/10 text-xs"
+                  className="p-1 text-white/65 hover:text-white rounded-lg hover:bg-white/10 text-xs"
                   title={isCollapsed ? 'Déplier' : 'Replier'}
                 >
                   {isCollapsed ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
@@ -367,7 +367,7 @@ function MediaAttachment({ media }: { media: NonNullable<AiMessage['media']> }) 
         </div>
         <div className="flex-1 min-w-0">
           <p className="text-white font-medium text-xs truncate">{media.name}</p>
-          <p className="text-white/40 text-[10px]">
+          <p className="text-white/65 text-[10px]">
             {media.pageCount ? `${media.pageCount} pages • ` : ''}{formatSize(media.size || 0)}
           </p>
         </div>
@@ -514,7 +514,7 @@ function ThreeDotsMenuSheet({
           </div>
           <div className="p-3 border-b border-white/5">
             <p className="text-center font-bold text-white text-base">Option & Gestion Gradie</p>
-            {activeTitle && <p className="text-center text-white/40 text-xs truncate mt-0.5">{activeTitle}</p>}
+            {activeTitle && <p className="text-center text-white/65 text-xs truncate mt-0.5">{activeTitle}</p>}
           </div>
           <div className="py-2">
             {menuItems.map((item, idx) => {
@@ -669,7 +669,7 @@ function AiMessageActions({
         <div className="mt-2 rounded-xl bg-white/5 border border-white/10 p-3 text-sm text-white/90">
           <div className="flex items-center justify-between mb-1">
             <span className="text-xs text-white/50 font-semibold">Traduction (FR)</span>
-            <button onClick={() => setShowActions(false)} className="text-white/40 hover:text-white">
+            <button onClick={() => setShowActions(false)} className="text-white/65 hover:text-white">
               <X className="w-4 h-4" />
             </button>
           </div>
@@ -795,7 +795,8 @@ export default function GradieChat({ userId, schoolId, userRole, userName }: Gra
   }, []);
 
   useEffect(() => {
-    scrollToBottom(false);
+    if(activeConversation) scrollToBottom(false);
+    else if(messagesContainerRef.current)messagesContainerRef.current.scrollTop=0;
   }, [activeConversation?.messages, streamingContent, isStreaming, scrollToBottom]);
 
   // ── Load conversations ──────────────────────────────────────────────────────
@@ -1402,12 +1403,12 @@ export default function GradieChat({ userId, schoolId, userRole, userName }: Gra
   });
 
   return (
-    <div className="flex flex-col h-full min-h-0 bg-[#0B0B0F] text-white overflow-hidden relative font-sans">
+    <div className="gradie-shell flex flex-col h-full min-h-0 min-w-0 bg-black text-white overflow-hidden relative font-sans">
       {/* ── 1. HEADER (Android: 64px, iOS: 88px + Safe Area) ───────────────── */}
-      <header className="h-16 flex items-center justify-between px-3 sm:px-5 bg-[#12121A]/90 backdrop-blur-md border-b border-white/5 shrink-0 z-20">
+      <header className="h-16 flex items-center justify-between px-3 sm:px-5 bg-black backdrop-blur-md border-b border-white/5 shrink-0 z-20">
         {/* Left: Avatar (40px) + Name (20px SemiBold) + Subtitle (13px) */}
         <div className="flex items-center gap-2.5 flex-1 min-w-0">
-          <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-indigo-500 to-purple-600 flex items-center justify-center shrink-0 shadow-lg shadow-indigo-500/20">
+          <div className="w-10 h-10 rounded-2xl bg-neutral-800 border border-white/20 flex items-center justify-center shrink-0">
             <Sparkles className="w-5 h-5 text-white" />
           </div>
           <div className="min-w-0">
@@ -1417,7 +1418,7 @@ export default function GradieChat({ userId, schoolId, userRole, userName }: Gra
             <p className={`text-xs font-medium leading-tight mt-1 flex items-center gap-1.5 ${isOnline ? 'text-emerald-400' : 'text-amber-300'}`}>
               <span className={`w-1.5 h-1.5 rounded-full ${isOnline ? 'bg-emerald-400' : 'bg-amber-300'}`} />
               {isStreaming ? 'Gradie rédige…' : isOnline ? 'Prête à aider' : 'Hors ligne'}
-              <span className="text-[10px] bg-white/10 text-white/50 px-1.5 py-0.5 rounded-full font-normal">
+              <span className="hidden sm:inline text-[10px] bg-white/10 text-white/50 px-1.5 py-0.5 rounded-full font-normal">
                 {selectedModel === 'glm' ? 'GLM' : selectedModel === 'deepseek' ? 'DeepSeek' : selectedModel === 'gemma' ? 'Gemma' : 'Llama'}
               </span>
             </p>
@@ -1539,7 +1540,7 @@ export default function GradieChat({ userId, schoolId, userRole, userName }: Gra
               </button>
               <div className="min-w-0 flex-1">
                 <h2 className="text-base font-semibold text-white">Vos conversations</h2>
-                <p className="mt-0.5 text-xs text-white/40">Retrouvez vos échanges et documents</p>
+                <p className="mt-0.5 text-xs text-white/65">Retrouvez vos échanges et documents</p>
               </div>
               <button onClick={createNewConversation} disabled={isStreaming} className="flex h-10 items-center gap-1.5 rounded-xl bg-indigo-500/15 px-3 text-sm font-medium text-indigo-200 hover:bg-indigo-500/25 disabled:opacity-40">
                 <Plus className="h-4 w-4" /><span>Nouveau</span>
@@ -1556,7 +1557,7 @@ export default function GradieChat({ userId, schoolId, userRole, userName }: Gra
                   className="min-w-0 flex-1 bg-transparent text-sm text-white outline-none placeholder:text-white/35"
                   autoFocus
                 />
-                {search && <button onClick={() => setSearch('')} className="rounded p-1 text-white/40 hover:text-white" aria-label="Effacer la recherche"><X className="h-4 w-4" /></button>}
+                {search && <button onClick={() => setSearch('')} className="rounded p-1 text-white/65 hover:text-white" aria-label="Effacer la recherche"><X className="h-4 w-4" /></button>}
               </label>
               <div className="flex gap-2 overflow-x-auto pb-0.5">
                 {([
@@ -1585,7 +1586,7 @@ export default function GradieChat({ userId, schoolId, userRole, userName }: Gra
                 <div className="px-5 py-16 text-center">
                   <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-white/[0.05]"><MessageSquare className="h-6 w-6 text-white/25" /></div>
                   <p className="text-sm font-medium text-white/75">{search ? 'Aucun résultat' : historyFilter === 'favorite' ? 'Aucun favori pour le moment' : historyFilter === 'pinned' ? 'Aucune conversation épinglée' : 'Aucune conversation pour le moment'}</p>
-                  <p className="mx-auto mt-1.5 max-w-[260px] text-xs leading-relaxed text-white/40">{search ? 'Essayez un autre mot ou le nom d’un document.' : 'Vos prochains échanges avec Gradie apparaîtront ici.'}</p>
+                  <p className="mx-auto mt-1.5 max-w-[260px] text-xs leading-relaxed text-white/65">{search ? 'Essayez un autre mot ou le nom d’un document.' : 'Vos prochains échanges avec Gradie apparaîtront ici.'}</p>
                 </div>
               ) : (
                 <div className="space-y-5">
@@ -1603,7 +1604,7 @@ export default function GradieChat({ userId, schoolId, userRole, userName }: Gra
                                   <span className="truncate text-sm font-medium text-white/85">{conversation.title || 'Nouvelle conversation'}</span>
                                   <span className="shrink-0 text-[10px] text-white/35">{formatDate(conversation.updatedAt)}</span>
                                 </span>
-                                <span className="mt-1 block truncate text-xs text-white/40">{preview?.content || 'Conversation sans message'}</span>
+                                <span className="mt-1 block truncate text-xs text-white/65">{preview?.content || 'Conversation sans message'}</span>
                               </button>
                               <div className="flex shrink-0 items-center">
                                 <button onClick={() => void toggleConversationFlag(conversation, 'pinned')} aria-label={conversation.pinned ? 'Désépingler' : 'Épingler'} title={conversation.pinned ? 'Désépingler' : 'Épingler'} className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors ${conversation.pinned ? 'text-amber-300' : 'text-white/25 hover:bg-white/10 hover:text-white/70'}`}>
@@ -1767,7 +1768,7 @@ export default function GradieChat({ userId, schoolId, userRole, userName }: Gra
 
       {/* ── 11. CHAMP DE SAISIE (Fixé en bas, min 56px, max 180px, coins 28px, padding 16px) ── */}
       <footer
-        className="shrink-0 bg-[#12121A]/95 border-t border-white/5 px-3 sm:px-4 pt-2.5 z-20"
+        className="shrink-0 bg-black border-t border-white/5 px-3 sm:px-4 pt-2.5 z-20"
         style={{ paddingBottom: 'max(8px, env(safe-area-inset-bottom, 0px))' }}
       >
         <div className="max-w-[860px] mx-auto flex items-end gap-2">
@@ -1782,7 +1783,7 @@ export default function GradieChat({ userId, schoolId, userRole, userName }: Gra
           </button>
 
           {/* Champ de texte au centre */}
-          <div className="flex-1 min-h-[46px] max-h-[160px] bg-white/8 border border-white/10 rounded-[24px] px-4 py-2.5 flex items-center focus-within:border-indigo-400/50 transition-colors">
+          <div className="flex-1 min-w-0 min-h-[46px] max-h-[160px] bg-white/8 border border-white/10 rounded-[24px] px-4 py-2.5 flex items-center focus-within:border-indigo-400/50 transition-colors">
             <textarea
               ref={textareaRef}
               value={input}
@@ -1801,7 +1802,7 @@ export default function GradieChat({ userId, schoolId, userRole, userName }: Gra
               disabled={isStreaming}
               rows={1}
               aria-label="Votre message pour Gradie"
-              className="w-full bg-transparent text-white placeholder:text-white/30 text-sm outline-none resize-none max-h-[132px] leading-relaxed"
+              className="w-full bg-transparent text-white placeholder:text-white/60 text-base outline-none resize-none max-h-[132px] leading-relaxed"
             />
           </div>
 
@@ -1850,7 +1851,7 @@ export default function GradieChat({ userId, schoolId, userRole, userName }: Gra
               <div className="p-4 border-b border-white/5 flex items-center justify-between">
                 <div>
                   <h2 className="font-bold text-white text-lg">Mémoire de Gradie</h2>
-                  <p className="text-white/40 text-xs">{memories.length} souvenir{memories.length !== 1 ? 's' : ''} stocké{memories.length !== 1 ? 's' : ''}</p>
+                  <p className="text-white/65 text-xs">{memories.length} souvenir{memories.length !== 1 ? 's' : ''} stocké{memories.length !== 1 ? 's' : ''}</p>
                 </div>
                 <div className="flex gap-2">
                   <button onClick={deleteAllMemories} className="text-xs text-red-400 hover:text-red-300 px-3 py-1.5 rounded-lg bg-red-500/10">Tout supprimer</button>
@@ -1873,7 +1874,7 @@ export default function GradieChat({ userId, schoolId, userRole, userName }: Gra
                 {memories.length === 0 ? (
                   <div className="text-center py-12">
                     <Sparkles className="w-12 h-12 text-white/10 mx-auto mb-3" />
-                    <p className="text-white/40 text-sm">Aucune mémoire enregistrée</p>
+                    <p className="text-white/65 text-sm">Aucune mémoire enregistrée</p>
                     <p className="text-white/20 text-xs mt-1">Gradie se souviendra des informations importantes que vous partagez</p>
                   </div>
                 ) : memories.map((mem) => (
@@ -1911,7 +1912,7 @@ export default function GradieChat({ userId, schoolId, userRole, userName }: Gra
                     <History className="w-5 h-5 text-teal-400" />
                     Historique de recherche
                   </h2>
-                  <p className="text-white/40 text-xs mt-0.5">{searchHistory.length} recherche{searchHistory.length !== 1 ? 's' : ''} effectuée{searchHistory.length !== 1 ? 's' : ''}</p>
+                  <p className="text-white/65 text-xs mt-0.5">{searchHistory.length} recherche{searchHistory.length !== 1 ? 's' : ''} effectuée{searchHistory.length !== 1 ? 's' : ''}</p>
                 </div>
                 <div className="flex gap-2">
                   <button onClick={deleteAllSearchHistory} className="text-xs text-red-400 hover:text-red-300 px-3 py-1.5 rounded-lg bg-red-500/10">Tout supprimer</button>
@@ -1928,7 +1929,7 @@ export default function GradieChat({ userId, schoolId, userRole, userName }: Gra
                 ) : searchHistory.length === 0 ? (
                   <div className="text-center py-12">
                     <Search className="w-12 h-12 text-white/10 mx-auto mb-3" />
-                    <p className="text-white/40 text-sm">Aucune recherche enregistrée</p>
+                    <p className="text-white/65 text-sm">Aucune recherche enregistrée</p>
                     <p className="text-white/20 text-xs mt-1">Vos questions posées à Gradie apparaîtront ici</p>
                   </div>
                 ) : searchHistory.map((h) => (

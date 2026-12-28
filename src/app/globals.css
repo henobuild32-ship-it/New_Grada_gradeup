@@ -522,3 +522,10 @@ html {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Gradie — les images jointes gardent leurs couleurs. */
+.gradie-shell :is(button,header,svg,[class*="gradient"],[class*="text-indigo"],[class*="text-blue"],[class*="text-purple"]) {filter:grayscale(1)}
+.gradie-shell :is(p,pre,li){overflow-wrap:anywhere}
+.gradie-shell :is(button,textarea):focus-visible{outline:2px solid white;outline-offset:2px}
+.gradie-shell pre{overflow-x:auto;max-width:100%}
+@media(max-width:440px){main{min-width:0} main button:not([role="tab"]){max-width:100%;white-space:normal;overflow-wrap:anywhere;height:auto;min-height:40px}}

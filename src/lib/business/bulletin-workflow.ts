@@ -1,3 +1,4 @@
+import { officialGrades, officialYear } from '@/lib/business/official-grades';
 import { db } from '@/lib/db';
 import { ApiError } from '@/lib/api/errors';
 import type { AuthUser } from '@/lib/auth/authenticate';
@@ -103,15 +104,17 @@ export async function applyBulletinTransition(
   }
 
   // --- Recalcul des valeurs au moment de la validation ---
+  const year = await officialYear(auth.schoolId, bulletin.academicYear);
   const ranking = await computeClassRanking(auth.schoolId, bulletin.classId, {
-    trimester: String(bulletin.term),
+    schoolYearId: year.id, trimester: String(bulletin.term),
     period: undefined,
   });
   const me = ranking.find((r) => r.studentId === bulletin.studentId);
   const avg = await computeStudentAverage(auth.schoolId, bulletin.studentId, {
-    trimester: String(bulletin.term),
+    schoolYearId: year.id, trimester: String(bulletin.term),
     classId: bulletin.classId,
   });
+  if (!avg.subjects.length && action !== 'reopen') throw new ApiError('Aucune note validée pour cette année.',422,'GRADES_MISSING');
   const decision = await evaluateDecision(auth.schoolId, bulletin.classId, avg);
   const rank = me?.rank ?? bulletin.rank ?? null;
   const mention = avg.mention || getMention(avg.percentage);
@@ -120,10 +123,15 @@ export async function applyBulletinTransition(
   const now = new Date();
 
   const updated = await db.$transaction(async (tx) => {
+    const official = await tx.grade.findMany({
+      where:{schoolId:auth.schoolId,studentId:bulletin.studentId, ...officialGrades(year.id,String(bulletin.term)),course:{classId:bulletin.classId}},
+      include:{course:{select:{name:true,coefficient:true}}}
+    });
     const next = await tx.bulletin.update({
       where: { id: bulletinId },
       data: {
         status: allowed,
+        gradesSnapshot: official.map(g=>({courseId:g.courseId,course:g.course.name,score:g.score,max:g.maxScore,comment:g.comment||'',coefficient:g.course.coefficient||1})),
         average: avg.weightedAverage,
         rank,
         mention,
@@ -145,8 +153,7 @@ export async function applyBulletinTransition(
         where: {
           schoolId: auth.schoolId,
           studentId: bulletin.studentId,
-          trimester: String(bulletin.term),
-          deletedAt: null,
+          ...officialGrades(year.id,String(bulletin.term)),
           course: { is: { classId: bulletin.classId } },
         },
         include: { course: { select: { id: true, coefficient: true, maxScore: true } } },

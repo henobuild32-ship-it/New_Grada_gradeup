@@ -261,7 +261,7 @@ async function pullDelta(onPageApplied?: (records: number, entity: string) => vo
     // Keep four requests in flight, even when one large table owns most of the
     // data. Each lane covers disjoint offsets so large schools do not serialize
     // every page of grades or attendance.
-    const laneCount = 4;
+    const laneCount = 1;
     const tasks: Array<{ entity: string; offset: number; lane: number }> = entities.flatMap((entity) =>
       Array.from({ length: laneCount }, (_, lane) => ({
         entity,
@@ -292,7 +292,7 @@ async function pullDelta(onPageApplied?: (records: number, entity: string) => vo
         }
       }
     };
-    await Promise.all(Array.from({ length: laneCount }, () => worker()));
+    await Promise.all(Array.from({ length: Math.min(4,tasks.length) }, () => worker()));
     if (failed) throw failureReason;
   } else {
     // Non-admin views still use the compact multi-entity page response.

@@ -21,7 +21,7 @@ export type OfflineRequest = {
 
 /** Convertit une URL d'API + payload vers une entité canonique de l'outbox. */
 function inferEntity(url: string): { entity: string; recordId: string } {
-  if (url.includes('/attendance')) return { entity: 'attendance', recordId: crypto.randomUUID() };
+  if (url.includes('/attendance')||url.includes('/presence/scan')) return { entity: 'attendance', recordId: crypto.randomUUID() };
   if (url.includes('/grades')) return { entity: 'grades', recordId: crypto.randomUUID() };
   if (url.includes('/homework')) return { entity: 'homework', recordId: crypto.randomUUID() };
   if (url.includes('/notifications')) return { entity: 'notifications', recordId: crypto.randomUUID() };
@@ -96,6 +96,7 @@ export async function queueOrFetch(input: RequestInfo | URL, init: RequestInit):
       }
     }
     await enqueueAction({
+      clientMutationId:headers['x-idempotency-key'],
       entity,
       operation: method === 'POST' ? 'create' : method === 'PUT' ? 'update' : 'delete',
       recordId,

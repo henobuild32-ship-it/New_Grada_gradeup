@@ -1003,7 +1003,7 @@ export default function CahierCotation() {
             variant="outline"
             size="sm"
             onClick={handleSortStudents}
-            className="gap-1.5"
+            className="h-auto max-w-full whitespace-normal py-2 gap-1.5"
             disabled={students.length === 0}
           >
             <ListOrdered className="w-3.5 h-3.5" /> Trier A-Z
@@ -1053,7 +1053,7 @@ export default function CahierCotation() {
           )}
 
           {canEdit && (
-            <div className="flex gap-2 ml-auto">
+            <div className="flex flex-wrap gap-2 ml-auto max-w-full">
               <Button
                 variant="outline"
                 size="sm"

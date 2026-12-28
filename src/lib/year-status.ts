@@ -5,16 +5,13 @@ import { db } from '@/lib/db';
  * Statuts possibles : OPEN | LOCKED | CLOSED (défaut: OPEN si aucune ligne).
  */
 export async function getSchoolYearStatus(schoolId: string): Promise<string> {
-  try {
-    const year = await db.schoolYear.findFirst({
-      where: { schoolId, status: { not: 'CLOSED' } },
-      orderBy: { createdAt: 'desc' },
-      select: { status: true },
-    });
-    return year?.status || 'OPEN';
-  } catch {
-    return 'OPEN';
-  }
+  const year = await db.schoolYear.findFirst({
+    where: { schoolId, deletedAt:null, status:{in:['OPEN','LOCKED']} },
+    orderBy: { createdAt: 'desc' },
+    select:{status:true}
+  });
+  if(year)return year.status;
+  return await db.schoolYear.count({where:{schoolId,deletedAt:null}})?'CLOSED':'OPEN';
 }
 
 /**

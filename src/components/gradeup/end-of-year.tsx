@@ -123,9 +123,11 @@ export default function EndOfYear() {
     try {
       const params = new URLSearchParams({ schoolId });
       if (isTeacher && user) params.set('teacherId', user.id);
-      params.set('scope', 'global');
+      if (!isTeacher) params.set('scope', 'global');
       const res = await fetch(`/api/end-of-year?${params}`);
       const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      if (data.academicYear) { const y=Number(data.academicYear.split('-')[1]); if(y) setNewYear(y+'-'+(y+1)); }
       setClasses(data.classes || []);
       if (isAdmin) {
         setRecap(data.recap || null);
@@ -274,12 +276,12 @@ export default function EndOfYear() {
 
   return (
     <div className="space-y-6 p-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Fin du cursus scolaire</h1>
           <p className="text-muted-foreground">Analyse, clôture et transition des élèves en temps réel</p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           {isAdmin && (
             <>
               <Button variant="outline" onClick={() => setLockDialog(true)}>
@@ -311,7 +313,7 @@ export default function EndOfYear() {
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-3">
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
               <span className="text-3xl font-bold text-indigo-600">{progression.progression}%</span>
               <div className="flex-1">
                 <Progress value={progression.progression} className="h-3" />
@@ -402,11 +404,11 @@ export default function EndOfYear() {
                       className={`w-full text-left p-3 rounded-lg border transition-colors ${selectedClass === cls.classId ? 'border-primary bg-primary/5' : 'hover:bg-accent'}`}
                       onClick={() => fetchStudents(cls.classId)}
                     >
-                      <div className="flex items-center justify-between">
+                      <div className="flex flex-wrap items-center justify-between">
                         <span className="font-medium">{cls.className}</span>
                         <ChevronRight className="w-4 h-4 text-muted-foreground" />
                       </div>
-                      <div className="flex gap-2 mt-1 text-xs text-muted-foreground">
+                      <div className="flex flex-wrap gap-2 mt-1 text-xs text-muted-foreground">
                         <span>{cls.totalStudents} élèves</span>
                         <span className="text-green-600">{cls.passages} ✅</span>
                         <span className="text-red-600">{cls.redoublements} 🔄</span>
@@ -435,9 +437,9 @@ export default function EndOfYear() {
                   {students.map((s) => (
                     <Card key={s.studentId} className="border-l-4 border-l-transparent hover:border-l-primary">
                       <CardContent className="p-4">
-                        <div className="flex items-center justify-between">
+                        <div className="flex flex-wrap items-center justify-between">
                           <div>
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                               <span className="font-medium">{s.fullName}</span>
                               {getDecisionBadge(decisions[s.studentId] || s.autoDecision)}
                               {!s.hasGrades && <Badge variant="outline" className="text-amber-600">Sans notes</Badge>}
@@ -484,7 +486,7 @@ export default function EndOfYear() {
 
       <Dialog open={generateDialog} onOpenChange={setGenerateDialog}>
         <DialogContent>
-          <DialogHeader><DialogTitle>Générer les classes N+1</DialogTitle></DialogHeader>
+          <DialogHeader><DialogTitle>Enregistrer les décisions N+1</DialogTitle></DialogHeader>
           <div className="space-y-4">
             <p className="text-sm text-muted-foreground">Les décisions seront appliquées : passage → promotion, redoublement → maintien.</p>
             <div>
@@ -493,7 +495,7 @@ export default function EndOfYear() {
             </div>
             <div className="max-h-40 overflow-y-auto space-y-1">
               {students.map((s) => (
-                <div key={s.studentId} className="flex justify-between text-sm py-1 border-b">
+                <div key={s.studentId} className="flex flex-wrap justify-between text-sm py-1 border-b">
                   <span>{s.fullName}</span>
                   <Badge variant="outline">{decisions[s.studentId] || s.autoDecision}</Badge>
                 </div>

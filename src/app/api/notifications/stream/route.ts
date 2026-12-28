@@ -74,7 +74,9 @@ export async function GET(request: NextRequest) {
     for (const item of childrenEnrollments) classIds.add(item.classId);
   }
 
-  const responseStream = new ReadableStream({
+  let cleanup:()=>void=()=>{};
+    const responseStream = new ReadableStream({
+      cancel(){cleanup()},
     start(controller) {
       const encoder = new TextEncoder();
 
@@ -83,7 +85,7 @@ export async function GET(request: NextRequest) {
         try {
           controller.enqueue(encoder.encode(`data: ${JSON.stringify(data)}\n\n`));
         } catch (error) {
-          // controller might already be closed
+          cleanup();
         }
       };
 
@@ -105,8 +107,6 @@ export async function GET(request: NextRequest) {
         // 1. Direct recipient
         const isDirectRecipient = notification.userId && notification.userId === userId;
 
-        // Administrators can review all notifications within their school.
-        const isSchoolAdministrator = auth.role === 'ADMIN';
 
         // 2. Broadcast role target (e.g. STUDENT, PARENT, TEACHER)
         const isRoleTarget = notification.targetRole === role &&
@@ -122,7 +122,7 @@ export async function GET(request: NextRequest) {
         const isGlobalBroadcast = (!notification.userId || notification.userId === '') && 
                                   (!notification.targetRole || notification.targetRole === 'ALL');
 
-        if (isSchoolAdministrator || isDirectRecipient || isRoleTarget || isClassTarget || isGlobalBroadcast) {
+        if (isDirectRecipient || (!notification.userId && (isRoleTarget || isClassTarget || (isGlobalBroadcast && !notification.targetClassId)))) {
           sendEvent(notification);
         }
       };
@@ -136,7 +136,13 @@ export async function GET(request: NextRequest) {
       }, 15000);
 
       // Clean up when the client aborts/closes the SSE stream
-      request.signal.addEventListener('abort', () => {
+      let closed=false;
+        const deadline=setTimeout(()=>cleanup(),55000);
+        cleanup=()=>{
+          if(closed)return;
+          closed=true;
+          clearTimeout(deadline);
+          request.signal.removeEventListener('abort',cleanup);
         clearInterval(heartbeatInterval);
         notificationEmitter.off('notification', onNotification);
         try {
@@ -144,11 +150,12 @@ export async function GET(request: NextRequest) {
         } catch {
           // ignore already closed stream errors
         }
-      });
-    },
-  });
-
-  return new Response(responseStream, {
+      };
+        if(request.signal.aborted)cleanup();
+        else request.signal.addEventListener('abort',cleanup,{once:true});
+      },
+    });
+    return new Response(responseStream, {
     headers: {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache, no-transform',

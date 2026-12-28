@@ -19,6 +19,7 @@ export async function GET(request: NextRequest) {
     const auth = await authenticateRequestActive(request);
     // Tenant forcé à la session : le paramètre schoolId du client est ignoré
     const schoolId = auth.schoolId;
+    if(auth.role==='CAISSIER'&&request.nextUrl.searchParams.get('scope')==='payment-filter')return NextResponse.json({ classes:await db.schoolClass.findMany({where:{schoolId,deletedAt:null},select:{id:true,name:true,fees:true},orderBy:{name:'asc'}}) });
     const where: Record<string, unknown> = { schoolId, deletedAt: null };
     if (auth.role === 'TEACHER') {
       where.OR = [

@@ -77,7 +77,7 @@ export default function SchoolCalendar() {
         const params = new URLSearchParams({ schoolId: user.schoolId });
         const [hwRes, payRes] = await Promise.all([
           fetchJsonWithCache(`/api/homework?${params}`, { homework: [] }),
-          fetchJsonWithCache(`/api/receipts?${params}`, { payments: [] }),
+        user.role==='PARENT'||user.role==='STUDENT' ? fetchJsonWithCache('/api/receipts?'+params,{payments:[]}) : Promise.resolve({payments:[]}),
         ]);
 
         const homeworks: HomeworkInfo[] = Array.isArray(hwRes) ? hwRes : Array.isArray((hwRes as any)?.homework) ? (hwRes as any).homework : [];
@@ -123,7 +123,7 @@ export default function SchoolCalendar() {
     };
 
     fetchEvents();
-  }, [user?.schoolId, year, month]);
+  }, [user?.schoolId, user?.role, year, month]);
 
   const daysInMonth = getDaysInMonth(year, month);
   const firstDay = getFirstDayOfMonth(year, month);
@@ -207,11 +207,12 @@ export default function SchoolCalendar() {
         </CardHeader>
         <CardContent>
           {/* Legend */}
-          <div className="flex items-center gap-4 mb-4">
+          <div className="flex flex-wrap items-center gap-4 mb-4">
             <div className="flex items-center gap-1.5">
               <div className="h-2.5 w-2.5 rounded-full bg-blue-500" />
               <span className="text-xs text-muted-foreground">Devoirs</span>
             </div>
+          {(user?.role==='STUDENT'||user?.role==='PARENT') && <>
             <div className="flex items-center gap-1.5">
               <div className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
               <span className="text-xs text-muted-foreground">Payé</span>
@@ -224,6 +225,7 @@ export default function SchoolCalendar() {
               <div className="h-2.5 w-2.5 rounded-full bg-red-500" />
               <span className="text-xs text-muted-foreground">En retard</span>
             </div>
+          </>}
           </div>
 
           {/* Day Names */}

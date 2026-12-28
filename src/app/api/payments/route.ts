@@ -1,3 +1,4 @@
+import {cardPayment} from '@/lib/card-validity';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { authenticateRequestActive, AuthError } from '@/lib/auth/authenticate';
@@ -133,7 +134,7 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const school = await db.school.findUnique({ where: { id: schoolId }, select: { currency: true, studentCardPriceCdf: true } });
+    const school = await db.school.findUnique({ where: { id: schoolId }, select: { currency: true, academicYear:true, studentCardPriceCdf: true } });
     const installment = parsed.installmentId
       ? await db.installment.findFirst({
           where: { id: parsed.installmentId, schoolId, studentId: parsed.studentId, deletedAt: null },
@@ -159,7 +160,7 @@ export async function POST(request: NextRequest) {
         throw new ApiError('Le paiement de la carte doit correspondre exactement au prix configuré en CDF et être confirmé.', 400, 'CARD_PAYMENT_AMOUNT_MISMATCH');
       }
       const existingCardPayment = await db.payment.findFirst({
-        where: { schoolId, studentId: parsed.studentId, month: STUDENT_CARD_PAYMENT_LABEL, status: 'paid', amount: school.studentCardPriceCdf, currency: 'CDF', deletedAt: null },
+        where: { ...cardPayment(schoolId,school.academicYear),studentId:parsed.studentId },
         select: { id: true },
       });
       if (existingCardPayment) throw new ApiError('Le paiement de la carte est déjà enregistré pour cet élève.', 409, 'CARD_PAYMENT_ALREADY_RECORDED');
@@ -186,7 +187,7 @@ export async function POST(request: NextRequest) {
               method: parsed.method || 'cash',
               currency,
               receiptNumber,
-              academicYear: parsed.academicYear || '',
+              academicYear: parsed.month===STUDENT_CARD_PAYMENT_LABEL ? school?.academicYear||'' : parsed.academicYear || school?.academicYear || '',
               idempotencyKey: idempotencyKey || null,
             },
             include: {

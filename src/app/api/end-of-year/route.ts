@@ -1,3 +1,4 @@
+import {officialGrades,officialYear} from '@/lib/business/official-grades';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { authenticateRequest, authenticateRequestActive, AuthError } from '@/lib/auth/authenticate';
@@ -9,19 +10,22 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     const schoolId = auth.schoolId;
     const classId = searchParams.get('classId');
-    const teacherId = auth.role === 'TEACHER' ? auth.userId : searchParams.get('teacherId');
+
     const scope = searchParams.get('scope'); // 'global' pour le récapitulatif consolidé
 
     if (!schoolId) return NextResponse.json({ error: 'École introuvable' }, { status: 400 });
 
-    if (scope === 'global' && auth.role === 'TEACHER') return NextResponse.json({ error: 'Le récapitulatif consolidé est réservé à l’administration et au Lecteur.' }, { status: 403 });
+    const current=await db.schoolYear.findFirst({where:{schoolId,status:{in:['OPEN','LOCKED']},deletedAt:null},orderBy:{createdAt:'desc'}});
+    if(!current)return NextResponse.json({classes:[],students:[],recap:null,diagnostics:null,message:'Configurez une année scolaire avant la délibération.'});
+    const pupils = { user:{ schoolId, role:'STUDENT' as const, active:true, deletedAt:null } };
+    const [start,end] = current.year.split('-');
     const teacherCourses = auth.role === 'TEACHER'
       ? await db.course.findMany({ where: { schoolId, teacherId: auth.userId, deletedAt: null }, select: { classId: true }, distinct: ['classId'] })
       : [];
     const classes = await db.schoolClass.findMany({
-      where: { schoolId, ...(auth.role === 'TEACHER' ? { id: { in: teacherCourses.map((course) => course.classId) } } : {}) },
+      where: { schoolId, deletedAt:null, ...(auth.role === 'TEACHER' ? { OR:[{titulaireId:auth.userId},{id:{in:teacherCourses.map(c=>c.classId)}}] } : {}) },
       include: {
-        enrollments: { select: { userId: true, user: { select: { id: true, fullName: true, parentId: true } } } },
+        enrollments: { where:pupils, select: { userId: true, user: { select: { id: true, fullName: true, parentId: true } } } },
       },
       orderBy: { name: 'asc' },
     });
@@ -32,25 +36,15 @@ export async function GET(request: NextRequest) {
 
     // Analyse détaillée d'une classe précise
     if (classId) {
-      const whereEnroll: Record<string, unknown> = { classId };
-      if (teacherId) {
-        const courses = await db.course.findMany({
-          where: { schoolId, teacherId },
-          select: { classId: true },
-        });
-        const teacherClassIds = [...new Set(courses.map((c) => c.classId))];
-        if (!teacherClassIds.includes(classId)) {
-          return NextResponse.json({ students: [], analysis: null });
-        }
-      }
+
 
       const enrolledStudents = await db.enrolledClass.findMany({
-        where: { classId },
-        include: { user: { include: { attendanceStudent: true } } },
+        where:{ classId,...pupils },
+        include:{ user:{ select:{id:true,fullName:true,gender:true,postName:true,matricule:true,parentId:true,attendanceStudent:{where:{schoolId,deletedAt:null,course:{classId},date:{gte:start+'-09-01',lt:end+'-09-01'}}}} } },
       });
 
       const allGrades = await db.grade.findMany({
-        where: { studentId: { in: enrolledStudents.map((e) => e.userId) }, schoolId },
+        where: { ...officialGrades(current.id),course:{classId}, studentId: { in: enrolledStudents.map((e) => e.userId) }, schoolId },
         include: { course: { select: { name: true } } },
       });
 
@@ -106,7 +100,7 @@ export async function GET(request: NextRequest) {
     // Analyse par classe
     const studentIds = [...new Set(classes.flatMap((cls) => cls.enrollments.map((enroll) => enroll.userId)))];
     const allGrades = studentIds.length > 0 ? await db.grade.findMany({
-      where: { schoolId, studentId: { in: studentIds } },
+      where: { schoolId, ...officialGrades(current.id), course:{classId:{in:classes.map(c=>c.id)}}, studentId: { in: studentIds } },
       select: { studentId: true, score: true, maxScore: true },
     }) : [];
     const gradeTotals = buildGradeTotals(allGrades);
@@ -134,14 +128,14 @@ export async function GET(request: NextRequest) {
     });
 
     // Récapitulatif consolidé + diagnostics + transitions planifiées (scope global)
-    if (scope === 'global') {
+    if (scope === 'global' && auth.role !== 'TEACHER') {
       const existingDecisions = await db.deliberationDecision.findMany({
-        where: { schoolId, academicYear: getCurrentAcademicYear(), deletedAt: null },
+        where: { schoolId, academicYear:current.year, deletedAt:null },
         select: { studentId: true, classId: true, decision: true },
       });
       const recap = buildSchoolWideRecap(classes, gradeTotals, existingDecisions);
       const diagnostics = await buildDiagnostics(schoolId, classes, gradeTotals);
-      return NextResponse.json({ classes: classAnalysis, recap, diagnostics });
+      return NextResponse.json({ classes:classAnalysis,recap,diagnostics,academicYear:current.year });
     }
 
     return NextResponse.json({ classes: classAnalysis });
@@ -338,19 +332,7 @@ export async function POST(request: NextRequest) {
           data: { status: 'LOCKED', closedAt: now },
         });
       } else {
-        // Aucune année enregistrée : on en crée une verrouillée par sécurité
-        const school = await db.school.findUnique({
-          where: { id: schoolId },
-          select: { academicYear: true },
-        });
-        await db.schoolYear.create({
-          data: {
-            schoolId,
-            year: school?.academicYear || new Date().getFullYear().toString(),
-            status: 'LOCKED',
-            closedAt: now,
-          },
-        });
+        return NextResponse.json({error:'Aucune année ouverte à verrouiller.'},{status:409});
       }
       await db.notification.create({
         data: {
@@ -365,11 +347,17 @@ export async function POST(request: NextRequest) {
     }
 
     if (action === 'generate-classes' && decisions && newAcademicYear && classId) {
-      const currentClass = await db.schoolClass.findUnique({ where: { id: classId } });
+      const currentClass = await db.schoolClass.findFirst({ where: { id: classId,schoolId,deletedAt:null } });
       if (!currentClass) {
         return NextResponse.json({ error: 'Classe introuvable' }, { status: 404 });
       }
 
+      const current = await officialYear(schoolId);
+      const target = nextYear(current.year);
+      if (!Array.isArray(decisions) || newAcademicYear!==target || !target) return NextResponse.json({error:'Année ou décisions incorrectes.'},{status:400});
+      const members = await db.enrolledClass.findMany({where:{classId,user:{schoolId,active:true,role:'STUDENT',deletedAt:null}},select:{userId:true}});
+      const ids=new Set(members.map(m=>m.userId));
+      if(decisions.some(d=>!ids.has(d.studentId)) || new Set(decisions.map(d=>d.studentId)).size!==decisions.length) return NextResponse.json({error:'Liste des élèves invalide.'},{status:400});
       for (const decision of decisions) {
         const studentId = decision.studentId;
         const status = decision.status;
@@ -380,14 +368,14 @@ export async function POST(request: NextRequest) {
             schoolId,
             studentId,
             classId,
-            academicYear: currentClass.createdAt.getFullYear().toString() + ' - ' + newAcademicYear,
+            academicYear: current.year,
             decision: status,
             validatedBy: adminId,
             comment,
           },
         });
 
-        await applyTransition(schoolId, adminId, studentId, classId, currentClass, status, newAcademicYear, comment);
+        // La transition est appliquée une seule fois à la clôture globale.
       }
 
       await db.notification.create({
@@ -400,13 +388,15 @@ export async function POST(request: NextRequest) {
         },
       });
 
-      return NextResponse.json({ success: true, message: 'Classes générées avec succès' });
+      return NextResponse.json({ success: true, message: 'Décisions enregistrées pour la clôture' });
     }
 
     // Clôture + transition SCHOOL-WIDE (atomique)
     if (action === 'close-year') {
-      const targetYear = newAcademicYear || getNextAcademicYear();
-      const result = await executeSchoolWideTransition(schoolId, adminId, targetYear);
+      const year = await officialYear(schoolId);
+      const targetYear = nextYear(year.year);
+      if (!targetYear || newAcademicYear!==targetYear || year.status!=='LOCKED') return NextResponse.json({error:'Verrouillez l’année et choisissez l’année suivante : '+targetYear},{status:409});
+      const result = await executeSchoolWideTransition(schoolId, adminId, targetYear, year);
       return NextResponse.json({ success: true, ...result });
     }
 
@@ -418,21 +408,26 @@ export async function POST(request: NextRequest) {
   }
 }
 
-async function executeSchoolWideTransition(schoolId: string, adminId: string, newYear: string) {
+function nextYear(year:string) {
+  const [a,b]=year.split('-').map(Number);
+  return a+1===b ? b+'-'+(b+1) : '';
+}
+async function executeSchoolWideTransition(schoolId: string, adminId: string, newYear: string, year:{id:string;year:string}) {
   const classes = await db.schoolClass.findMany({
-    where: { schoolId },
-    include: { enrollments: { include: { user: { select: { id: true, fullName: true, parentId: true } } } } },
+    where: { schoolId,deletedAt:null },
+    include: { enrollments: { where:{user:{schoolId,role:'STUDENT',active:true,deletedAt:null}},include: { user: { select: { id: true, fullName: true, parentId: true } } } } },
   });
 
   const studentIds = classes.flatMap((c) => c.enrollments.map((e) => e.userId));
   const uniqueStudentIds = [...new Set(studentIds)];
+  if(uniqueStudentIds.length!==studentIds.length) throw new Error('Corrigez les doubles inscriptions avant de clôturer.');
   const [allGrades, existingDecisions] = await Promise.all([
     uniqueStudentIds.length ? db.grade.findMany({
-      where: { schoolId, studentId: { in: uniqueStudentIds } },
+      where: { schoolId,...officialGrades(year.id), studentId: { in: uniqueStudentIds } },
       select: { studentId: true, score: true, maxScore: true },
     }) : Promise.resolve([]),
     db.deliberationDecision.findMany({
-      where: { schoolId, academicYear: getCurrentAcademicYear(), deletedAt: null },
+      where: { schoolId, academicYear: year.year, deletedAt: null },
       select: { studentId: true, classId: true, decision: true },
     }),
   ]);
@@ -493,17 +488,20 @@ async function executeSchoolWideTransition(schoolId: string, adminId: string, ne
     }
   }
 
+  const notificationsCreated=await db.$transaction(async (tx) => {
+    const claim=await tx.schoolYear.updateMany({where:{id:year.id,schoolId,status:'LOCKED'},data:{status:'CLOSED'}});
+    if(claim.count!==1) throw new Error('Année déjà clôturée.');
   const requestedTargetNames = [...targetClasses.keys()];
   if (requestedTargetNames.length > 0) {
-    const existingTargets = await db.schoolClass.findMany({ where: { schoolId, name: { in: requestedTargetNames } } });
+    const existingTargets = await tx.schoolClass.findMany({ where: { schoolId, name: { in: requestedTargetNames } } });
     const existingNames = new Set(existingTargets.map((schoolClass) => schoolClass.name));
     const missingTargets = [...targetClasses.values()].filter((target) => !existingNames.has(target.name));
     if (missingTargets.length > 0) {
-      await db.schoolClass.createMany({ data: missingTargets.map((target) => ({ schoolId, ...target })), skipDuplicates: true });
+      await tx.schoolClass.createMany({ data: missingTargets.map((target) => ({ schoolId, ...target })), skipDuplicates: true });
     }
   }
   const targetClassesByName = requestedTargetNames.length > 0
-    ? new Map((await db.schoolClass.findMany({ where: { schoolId, name: { in: requestedTargetNames } }, select: { id: true, name: true } })).map((cls) => [cls.name, cls.id]))
+    ? new Map((await tx.schoolClass.findMany({ where: { schoolId, name: { in: requestedTargetNames } }, select: { id: true, name: true } })).map((cls) => [cls.name, cls.id]))
     : new Map<string, string>();
   const enrollmentsToCreate = promotedStudents.map((student) => {
     const targetId = targetClassesByName.get(student.targetName);
@@ -512,7 +510,7 @@ async function executeSchoolWideTransition(schoolId: string, adminId: string, ne
   });
 
   const recipientIds = [...new Set(transitionNotices.flatMap((notice) => notice.parentId ? [notice.userId, notice.parentId] : [notice.userId]))];
-  const preferences = recipientIds.length > 0 ? await db.notificationPreference.findMany({
+  const preferences = recipientIds.length > 0 ? await tx.notificationPreference.findMany({
     where: { schoolId, userId: { in: recipientIds } },
     select: { userId: true, inApp: true, mutedTypes: true },
   }) : [];
@@ -535,13 +533,13 @@ async function executeSchoolWideTransition(schoolId: string, adminId: string, ne
     if (notice.parentId) addNotice(notice.parentId, `Résultat : ${notice.fullName}`, `Situation de fin d’année de ${notice.fullName} (${newYear}) : ${notice.label}.`);
   }
 
-  const currentYear = getCurrentAcademicYear();
+  const currentYear = year.year;
   const chunks = <T,>(rows: T[], size = 1000) => {
     const result: T[][] = [];
     for (let offset = 0; offset < rows.length; offset += size) result.push(rows.slice(offset, offset + size));
     return result;
   };
-  await db.$transaction(async (tx) => {
+    await tx.school.update({where:{id:schoolId},data:{academicYear:newYear}});
     for (const ids of chunks(promotedStudents.map((student) => student.studentId))) {
       await tx.enrolledClass.deleteMany({ where: { userId: { in: ids }, classId: { in: classes.map((cls) => cls.id) } } });
     }
@@ -565,14 +563,11 @@ async function executeSchoolWideTransition(schoolId: string, adminId: string, ne
       create: { schoolId, year: currentYear, status: 'CLOSED', closedById: adminId, closedAt: new Date(), transitionData: { newYear, promoted, redoubling, leaving } },
       update: { status: 'CLOSED', closedById: adminId, closedAt: new Date(), transitionData: { newYear, promoted, redoubling, leaving } },
     });
-    await tx.schoolYear.upsert({
-      where: { schoolId_year: { schoolId, year: newYear } },
-      create: { schoolId, year: newYear, status: 'OPEN' },
-      update: { status: 'OPEN' },
-    });
+    await tx.schoolYear.create({data:{schoolId,year:newYear,status:'OPEN'}});
+  return notificationRows.length;
   }, { maxWait: 10_000, timeout: 180_000 });
 
-  return { newYear, promoted, redoubling, leaving, notificationsCreated: notificationRows.length };
+  return { newYear, promoted, redoubling, leaving, notificationsCreated };
 }
 
 async function applyTransition(
@@ -658,9 +653,10 @@ async function applyTransition(
 }
 
 function getNextLevel(level: string, name: string, cycle = ''): { name: string; level: string; cycle: string } | null {
-  const levels = ['Maternelle', 'Primaire', 'Secondaire'];
-  const currentIdx = levels.indexOf(level);
-  if (currentIdx === -1) return null;
+  if (/7|8/.test(name.slice(0,1)) || /eb|humanit|second/i.test(level+' '+cycle)) level='Secondaire';
+  else if (/prim/i.test(level+' '+cycle)) level='Primaire';
+  else if (/mater/i.test(level+' '+cycle)) level='Maternelle';
+  else throw new Error('Niveau à configurer pour '+name);
   if (level === 'Primaire') {
     const currentNum = Number(name.trim().match(/^\d+/)?.[0] || 1);
     const nextNum = currentNum + 1;
@@ -670,8 +666,7 @@ function getNextLevel(level: string, name: string, cycle = ''): { name: string; 
   if (level === 'Secondaire') {
     const currentNum = Number(name.trim().match(/^\d+/)?.[0] || 1);
     const normalizedCycle = cycle.toLowerCase();
-    const isHumanites = normalizedCycle === 'humanites'
-      || (!['eb', 'education de base'].includes(normalizedCycle) && !/\b(?:7|8)(?:e|ème|eme)?\b/i.test(name));
+    const isHumanites = /humanit/.test(normalizedCycle) || currentNum < 7;
     if (isHumanites) {
       if (currentNum >= 4) return null;
       const names: Record<number, string> = { 2: '2ème Humanités', 3: '3ème Humanités', 4: '4ème Humanités' };

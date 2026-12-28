@@ -8,10 +8,13 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Eye, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 
-type Mode = 'overview' | 'users' | 'classes' | 'payments' | 'tuition' | 'courses' | 'attendance' | 'cards' | 'announcements' | 'bulletins' | 'schedules' | 'calendar' | 'coefficients' | 'cotation' | 'conferences' | 'passages' | 'end-of-year';
+type Mode = 'grades'|'events'|'reports'|'overview' | 'users' | 'classes' | 'payments' | 'tuition' | 'courses' | 'attendance' | 'cards' | 'announcements' | 'bulletins' | 'schedules' | 'calendar' | 'coefficients' | 'cotation' | 'conferences' | 'passages' | 'end-of-year';
 type Row = Record<string, unknown>;
 
 const moduleCopy: Record<Mode, { title: string; description: string; endpoint: (schoolId: string) => string; key: string }> = {
+  grades:{title:'Notes soumises',description:'Notes en attente de validation par la direction.',endpoint:id=>'/api/grades?status=SUBMITTED&schoolId='+id,key:'grades'},
+  events:{title:'Agenda',description:'Événements de l’école.',endpoint:()=>'/api/events',key:'events'},
+  reports:{title:'Rapports de présence',description:'Appels transmis par les professeurs.',endpoint:()=>'/api/attendance/reports',key:'reports'},
   overview: { title: 'Activité de l’établissement', description: 'Indicateurs scolaires du jour, en lecture seule.', endpoint: () => '/api/stats', key: 'stats' },
   users: { title: 'Utilisateurs actifs', description: 'Comptes actifs de votre école.', endpoint: (id) => `/api/users?schoolId=${encodeURIComponent(id)}`, key: 'users' },
   classes: { title: 'Classes et structure', description: 'Classes, niveaux, sections et options configurés dans votre école.', endpoint: (id) => `/api/classes?schoolId=${encodeURIComponent(id)}`, key: 'classes' },
@@ -49,6 +52,9 @@ function columnsFor(mode: Mode): Array<{ label: string; value: (row: Row) => unk
       { label: 'Classe', value: (row) => (row.classEnrollments as Array<{ class?: { name?: string } }> | undefined)?.[0]?.class?.name },
       { label: 'Dernière activité', value: (row) => row.lastActivityAt },
     ];
+    case 'grades':return [{label:'Élève',value:r=>(r.student as Row)?.fullName},{label:'Cours',value:r=>(r.course as Row)?.name},{label:'Note',value:r=>r.score+' / '+r.maxScore}];
+    case 'reports':return [{label:'Classe',value:r=>r.group},{label:'Cours',value:r=>r.subject},{label:'Enseignant',value:r=>r.teacher},{label:'Date',value:r=>r.date}];
+    case 'events':return [{label:'Événement',value:r=>r.title},{label:'Début',value:r=>r.startsAt},{label:'Fin',value:r=>r.endsAt}];
     case 'overview': return [
       { label: 'Indicateur', value: (row) => row.label }, { label: 'Valeur', value: (row) => row.value },
     ];
@@ -135,7 +141,7 @@ export default function ReaderModuleView({ mode }: { mode: Mode }) {
       const response = await fetch(copy.endpoint(user.schoolId), { cache: 'no-store' });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'Chargement impossible.');
-      let items = data[copy.key];
+      let items = data[copy.key]??data.data;
       if (mode === 'cotation') {
         const gradingResponse = await fetch('/api/grading-rules', { cache: 'no-store' });
         const gradingData = await gradingResponse.json();

@@ -1,3 +1,4 @@
+import {officialGrades,officialYear} from '@/lib/business/official-grades';
 /**
  * grade-sync.ts
  * ─────────────────────────────────────────────────────────────────────────────
@@ -41,20 +42,14 @@ export async function syncStudentReport(
   trimester: string
 ): Promise<SyncResult | null> {
   try {
-    const currentAcademicYear = getCurrentAcademicYear();
+    const year=await officialYear(schoolId);const currentAcademicYear=year.year;
 
     // ── 1. Fetch all grades for this student in this trimester/semester ──────────
     const grades = await db.grade.findMany({
       where: {
         schoolId,
         studentId,
-        trimester: {
-          in: trimester === '1'
-            ? ['1', 'P1', 'P2', 'EX1']
-            : trimester === '2'
-            ? ['2', 'P3', 'P4', 'EX2']
-            : [trimester]
-        }
+        ...officialGrades(year.id,trimester)
       },
       include: {
         course: {
@@ -275,7 +270,7 @@ export async function syncStudentReport(
       where: {
         schoolId,
         studentId,
-        trimester,
+        trimester,academicYear:currentAcademicYear,
         status: { in: ['auto_draft', 'draft'] },
       },
       orderBy: { createdAt: 'desc' },
@@ -328,7 +323,7 @@ export async function syncStudentReport(
     }
 
     // ── 9. Recalculer le classement de la classe avec ex-aequo ──────────────
-    recalculateClassCompetitionRanks(schoolId, classId, trimester).catch((e) =>
+    recalculateClassCompetitionRanks(schoolId, classId, trimester,currentAcademicYear).catch((e) =>
       console.error('[grade-sync] recalculateClassCompetitionRanks error:', e)
     );
 
@@ -354,14 +349,14 @@ export async function syncStudentReport(
 export async function recalculateClassCompetitionRanks(
   schoolId: string,
   classId: string,
-  trimester: string
+  trimester:string, academicYear?:string
 ) {
   try {
     const reports = await db.reportCard.findMany({
       where: {
         schoolId,
         classId,
-        trimester,
+        trimester,academicYear:academicYear??(await officialYear(schoolId)).year,
       },
       orderBy: { overallPercentage: 'desc' },
     });

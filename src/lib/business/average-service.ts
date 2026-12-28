@@ -1,3 +1,4 @@
+import { officialGrades, officialYear } from '@/lib/business/official-grades';
 import { db } from '@/lib/db';
 import { ApiError } from '@/lib/api/errors';
 import { getRdcThresholds } from './rules';
@@ -43,14 +44,13 @@ export interface StudentAverageResult {
 export async function computeStudentAverage(
   schoolId: string,
   studentId: string,
-  opts: { trimester?: string; period?: string; classId?: string }
+  opts: { schoolYearId?: string; trimester?: string; period?: string; classId?: string }
 ): Promise<StudentAverageResult> {
   const grades = await db.grade.findMany({
     where: {
       schoolId,
       studentId,
-      deletedAt: null,
-      ...(opts.trimester ? { trimester: opts.trimester } : {}),
+      ...officialGrades(opts.schoolYearId ?? (await officialYear(schoolId)).id, opts.trimester),
       ...(opts.period ? { period: opts.period } : {}),
       ...(opts.classId ? { course: { is: { classId: opts.classId } } } : {}),
     },
@@ -100,10 +100,10 @@ export interface ClassRankingRow {
 export async function computeClassRanking(
   schoolId: string,
   classId: string,
-  opts: { trimester?: string; period?: string }
+  opts: { schoolYearId?: string; trimester?: string; period?: string }
 ): Promise<ClassRankingRow[]> {
   const students = await db.user.findMany({
-    where: { schoolId, role: 'STUDENT', deletedAt: null, classEnrollments: { some: { classId } } },
+    where: { schoolId, role: 'STUDENT', active: true, deletedAt: null, classEnrollments: { some: { classId } } },
     select: { id: true },
   });
 

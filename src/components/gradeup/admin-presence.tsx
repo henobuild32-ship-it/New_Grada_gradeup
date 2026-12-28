@@ -37,6 +37,7 @@ import {
   FileDown,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import {ReceivedSheets} from './attendance-sheet';
 import PresenceQrScanner from '@/components/gradeup/presence-qr-scanner';
 
 interface PresenceRecord {
@@ -575,7 +576,8 @@ export default function AdminPresence() {
         </div>
       </div>
 
-      {user?.schoolId && <PresenceQrScanner schoolId={user.schoolId} onRecorded={handleQrRecorded} />}
+      <ReceivedSheets/>
+      {user?.role==='ADMIN' && user.schoolId && <PresenceQrScanner schoolId={user.schoolId} onRecorded={handleQrRecorded} />}
 
       {/* GPS Configuration */}
       <Card className="border-2 border-blue-100 dark:border-blue-900/30 bg-gradient-to-r from-blue-50/50 to-indigo-50/50 dark:from-blue-950/20 dark:to-indigo-950/20">

@@ -231,7 +231,7 @@ export default function AdminNotifications() {
             <h1 className="text-2xl font-bold">Notifications</h1>
             <p className="text-sm text-muted-foreground mt-1">Envoyez et gérez les notifications de l&apos;école</p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {notifications.some((n) => !n.read) && (
               <Button variant="outline" size="sm" onClick={handleMarkAllAsRead} className="text-blue-600 border-blue-200 hover:bg-blue-50 hover:scale-[1.02] active:scale-[0.98] transition-transform gap-1.5">
                 <CheckCheck className="h-4 w-4" />Tout marquer comme lu
@@ -250,7 +250,7 @@ export default function AdminNotifications() {
         <DialogContent className="sm:max-w-md">
           <div className="bg-gradient-to-r from-blue-500 to-indigo-600 h-2 rounded-t-lg -mx-6 -mt-6 mb-0" />
           <DialogHeader className="pt-2">
-            <DialogTitle className="flex items-center gap-2">
+            <DialogTitle className="flex flex-wrap items-center gap-2">
               <Send className="h-5 w-5 text-blue-600" />
               Envoyer une notification
             </DialogTitle>

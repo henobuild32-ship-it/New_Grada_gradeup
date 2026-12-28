@@ -118,7 +118,7 @@ function SidebarContent({
                 <Tooltip key={item.page}>
                   <TooltipTrigger asChild>
                     <button
-                      onClick={() => onNavigate(item.page)}
+                      data-module={item.page} onClick={() => onNavigate(item.page)}
                       aria-label={item.label}
                       className={`
                         flex items-center justify-center w-11 h-11 rounded-lg transition-all duration-200 focus-visible:ring-2 focus-visible:ring-blue-500/30 focus-visible:ring-offset-2
@@ -187,7 +187,7 @@ function SidebarContent({
             return (
               <button
                 key={item.page}
-                onClick={() => onNavigate(item.page)}
+                data-module={item.page} onClick={() => onNavigate(item.page)}
                 className={`
                   flex min-h-11 items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200 focus-visible:ring-2 focus-visible:ring-blue-500/30 focus-visible:ring-offset-2
                   ${isActive
@@ -785,7 +785,7 @@ export default function AppLayout({ children }: AppLayoutProps) {
         >
           {/* ✅ Conteneur de page: flex-1 min-h-0 pour que les enfants puissent scroller */}
           <div className={`min-w-0 w-full max-w-full ${isAiPage ? 'flex flex-1 min-h-0 flex-col overflow-hidden' : 'p-3 sm:p-4 lg:p-6'} animate-fade-in`} key={currentPage}>
-            {user.role !== 'LECTEUR' && <NotificationPermissionBanner />}
+            {!isAiPage && user.role !== 'LECTEUR' && <NotificationPermissionBanner />}
             {children}
           </div>
         </main>
@@ -885,7 +885,7 @@ export default function AppLayout({ children }: AppLayoutProps) {
             return (
               <button
                 key={tab.page}
-                onClick={() => handleNavigate(tab.page)}
+                data-module={tab.page} onClick={() => handleNavigate(tab.page)}
                 aria-current={isActive ? 'page' : undefined}
                 className={`relative flex flex-col items-center justify-center flex-1 py-2 px-1 min-h-[3.5rem] gap-0.5 transition-all duration-200 touch-manipulation select-none active:opacity-70 ${
                   isActive ? 'text-blue-600 dark:text-blue-400' : 'text-muted-foreground'
@@ -942,7 +942,7 @@ export default function AppLayout({ children }: AppLayoutProps) {
               return (
                 <button
                   key={item.page}
-                  onClick={() => handleNavigate(item.page)}
+                  data-module={item.page} onClick={() => handleNavigate(item.page)}
                   aria-current={isActive ? 'page' : undefined}
                   className={`flex flex-col items-center justify-center gap-1.5 rounded-xl min-h-[76px] p-2 transition-colors touch-manipulation ${
                     isActive

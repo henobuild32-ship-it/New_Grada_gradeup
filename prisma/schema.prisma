@@ -1612,3 +1612,14 @@ model NotificationPreference {
 
   @@index([schoolId])
 }
+
+model AttendanceReport {
+ id String @id
+ schoolId String
+ teacherId String
+ courseId String
+ date String
+ snapshot Json
+ createdAt DateTime @default(now())
+ @@index([schoolId,createdAt])
+}

@@ -329,7 +329,8 @@ async function main() {
       ? true
       : `rows=${j?.grades?.length ?? '?'} foreign=${j?.grades?.filter((g) => g.studentId !== STUDENT_ID).length ?? '?'}`
   );
-  const c2 = await expectStatus('C2 PARENT → GET /api/payments', ['GET', '/api/payments', cookies.parent], 200);
+  await expectStatus('C2 PARENT → GET /api/payments', ['GET','/api/payments',cookies.parent],403);
+  const c2 = await expectStatus('C2 PARENT → GET /api/receipts', ['GET','/api/receipts',cookies.parent],200);
   expectData('C2 paiements des enfants uniquement', c2, (j) =>
     Array.isArray(j?.payments) &&
     j.payments.some((p) => p.studentId === CHILD_ID) &&

@@ -71,7 +71,7 @@ export async function GET(request: NextRequest) {
       ? Math.min(Math.floor(requestedLimit), 1000)
       : 200;
 
-    if (!schoolId || (schoolId !== auth.schoolId && auth.role !== 'PARENT')) {
+    if (!schoolId || schoolId !== auth.schoolId) {
       return NextResponse.json({ error: 'schoolId invalide' }, { status: 400 });
     }
 
@@ -101,6 +101,10 @@ export async function GET(request: NextRequest) {
 
     const where: Record<string, unknown> = { schoolId };
     where.deletedAt = null;
+    if(auth.role==='CAISSIER')return NextResponse.json({error:'Accès refusé'},{status:403});
+    if(auth.role==='PARENT')where.student={parentId:auth.userId,schoolId};
+    const yearScope=await db.schoolYear.findFirst({where:{schoolId,status:{in:['OPEN','LOCKED']},deletedAt:null},orderBy:{createdAt:'desc'}});
+    if(yearScope)where.schoolYearId=yearScope.id;
 
     if (studentId) {
       if (auth.role === 'PARENT') {
@@ -119,6 +123,7 @@ export async function GET(request: NextRequest) {
       where.studentId = auth.userId;
     }
     if (status) where.status = status;
+    if(auth.role==='PARENT'||auth.role==='STUDENT')where.status='VALIDATED';
     if (courseId) where.courseId = courseId;
     if (auth.role === 'TEACHER') {
       if (teacherId && teacherId !== auth.userId) {
@@ -328,6 +333,7 @@ export async function POST(request: NextRequest) {
       });
       await upsertCahierMark({ evaluationId: evaluation.id, studentId, score: parsedScore });
       await recomputeStudentPeriodGrade({
+        schoolYearId: activeYear?.id,
         schoolId,
         courseId,
         studentId,
@@ -338,7 +344,7 @@ export async function POST(request: NextRequest) {
 
       // Recharger la note périodique produite pour la retourner au client.
       const grade = await db.grade.findFirst({
-        where: { schoolId, courseId, studentId, trimester: evalPeriod },
+        where: { schoolId, courseId, studentId, trimester: evalPeriod, schoolYearId: activeYear?.id },
         include: {
           course: { select: { id: true, name: true } },
           student: { select: { id: true, fullName: true, parentId: true } },
@@ -374,6 +380,7 @@ export async function POST(request: NextRequest) {
         teacherId: effectiveTeacherId,
         score: parsedScore,
         maxScore: parsedMax,
+        schoolYearId: activeYear?.id ?? '',
         trimester: effectiveTrimester,
         month: evaluation.getUTCMonth() + 1,
         week,

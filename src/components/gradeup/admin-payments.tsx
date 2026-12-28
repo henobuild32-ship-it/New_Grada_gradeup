@@ -156,7 +156,7 @@ export default function AdminPayments() {
 
   const fetchClasses = useCallback(async () => {
     try {
-      const res = await fetch(`/api/classes?schoolId=${user?.schoolId}`);
+      const res = await fetch(`/api/classes?scope=payment-filter&schoolId=${user?.schoolId}`);
       if (!res.ok) return;
       const data = await res.json();
       setClasses(Array.isArray(data.classes) ? data.classes : []);

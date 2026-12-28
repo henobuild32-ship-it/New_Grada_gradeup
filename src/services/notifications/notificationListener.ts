@@ -27,7 +27,7 @@ export function subscribeToNotifications({
   if (typeof window === 'undefined') return () => {};
 
   const query = new URLSearchParams({ userId, role, schoolId });
-  const eventSource = new EventSource(`/api/notifications/stream?${query.toString()}`);
+  let eventSource = new EventSource(`/api/notifications/stream?${query.toString()}`);
   const seenIds = new Set<string>();
   let lastSeenAt = new Date().toISOString();
 
@@ -81,12 +81,27 @@ export function subscribeToNotifications({
       polling = false;
     }
   };
-  const pollInterval = window.setInterval(poll, 60_000);
-  window.addEventListener('online', poll);
+  const pollInterval = window.setInterval(poll, 15_000);
+  const resume=()=>{
+    if(document.hidden){eventSource.close();return}
+    if(eventSource.readyState===EventSource.CLOSED){
+      const next=new EventSource('/api/notifications/stream?'+query.toString())
+      next.onmessage=eventSource.onmessage;next.onerror=eventSource.onerror;eventSource=next;
+    }
+    void poll();
+  }
+  const close=()=>eventSource.close();
+  document.addEventListener('visibilitychange',resume);
+  window.addEventListener('pagehide',close);
+  window.addEventListener('pageshow',resume);
+  window.addEventListener('online', resume);
 
   return () => {
     eventSource.close();
     window.clearInterval(pollInterval);
-    window.removeEventListener('online', poll);
+    document.removeEventListener('visibilitychange',resume);
+    window.removeEventListener('pagehide',close);
+    window.removeEventListener('pageshow',resume);
+    window.removeEventListener('online', resume);
   };
 }

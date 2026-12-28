@@ -1,3 +1,4 @@
+import {cardPayment} from '@/lib/card-validity';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { authenticateRequest } from '@/lib/auth/authenticate';
@@ -41,8 +42,8 @@ export async function GET(
         classEnrollments: {
           include: { class: true },
         },
-        children: true,
-        parent: true,
+        children: {omit:{password:true}},
+        parent: {omit:{password:true}},
       },
     });
 
@@ -54,7 +55,9 @@ export async function GET(
       return NextResponse.json({ error: 'Accès non autorisé' }, { status: 403 });
     }
 
-    return NextResponse.json({ user });
+    const {password: _password,...safe}=user;
+    const confirmed=user.role!=='STUDENT'||!user.school.studentCardPriceCdf||await db.payment.count({where:{...cardPayment(auth.schoolId,user.school.academicYear),studentId:user.id}})>0;
+    return NextResponse.json({user:{...safe,cardPaymentConfirmed:confirmed}});
   } catch (err: unknown) {
     return handleApiError(err);
   }
@@ -207,7 +210,9 @@ export async function PUT(
       metadata: { userId: user.id },
     }); } catch (e) { console.error('[Users] Notification failed (non-blocking):', e); }
 
-    return NextResponse.json({ user });
+    const {password: _password,...safe}=user;
+    const confirmed=user.role!=='STUDENT'||!user.school.studentCardPriceCdf||await db.payment.count({where:{...cardPayment(auth.schoolId,user.school.academicYear),studentId:user.id}})>0;
+    return NextResponse.json({user:{...safe,cardPaymentConfirmed:confirmed}});
   } catch (err: unknown) {
     return handleApiError(err);
   }

@@ -282,6 +282,15 @@ class GradeUpLocalDB extends Dexie {
           });
         }
       });
+    this.version(3).stores({
+      periods:'id, schoolId, schoolYearId, updatedAt',
+      fees:'id, schoolId, updatedAt',
+      installments:'id, schoolId, studentId, updatedAt',
+      absenceJustifications:'id, schoolId, studentId, updatedAt'
+    }).upgrade(async tx=>{
+      await tx.table('payments').filter(row=>row.syncStatus==='synced').delete();
+      await tx.table('syncMeta').filter(row=>String(row.key).toLowerCase().includes('cursor')).delete();
+    });
   }
 }
 
@@ -332,6 +341,7 @@ export const ENTITY_NAMES = [
   'messages',
   'events',
   'resources',
+  'periods','fees','installments','absenceJustifications',
   'notifications',
 ] as const;
 

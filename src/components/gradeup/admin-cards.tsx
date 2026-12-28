@@ -18,7 +18,8 @@ import {
   CheckCircle, School, Users, Eye, EyeOff, RotateCw, Download 
 } from 'lucide-react';
 import { toast } from 'sonner';
-import IdCard3D from './IdCard3D';
+import IdCard3D,{cardSheet} from './IdCard3D';
+import {validCard} from '@/lib/card-validity';
 
 interface EnrolledClassInfo {
   class: { id: string; name: string; level: string };
@@ -65,6 +66,9 @@ export default function AdminCards() {
   const [availableClasses, setAvailableClasses] = useState<Array<{ id: string; name: string }>>([]);
   const [loading, setLoading] = useState(true);
   const [generating, setGenerating] = useState(false);
+  const [page,setPage]=useState(0),[total,setTotal]=useState(0);
+  const [query,setQuery]=useState('');
+  const seq=useRef(0);
   const [activeTab, setActiveTab] = useState<string>('ALL');
   const [cardRole, setCardRole] = useState<'STUDENT' | 'TEACHER'>('STUDENT');
   const [schoolLogo, setSchoolLogo] = useState('');
@@ -111,13 +115,17 @@ export default function AdminCards() {
       return;
     }
     try {
+      const serial=++seq.current;
       setLoading(true);
-      const res = await fetch(`/api/users?schoolId=${user?.schoolId}&role=${cardRole}`);
+      const params=new URLSearchParams({schoolId:user.schoolId,role:cardRole,cards:'1',page:String(page),search:query});
+      if(activeTab!=='ALL'&&cardRole==='STUDENT')params.set('classId',activeTab);
+      const res=await fetch('/api/users?'+params);
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
         throw new Error(data.error || 'Erreur lors du chargement des cartes');
       }
       const data = await res.json();
+      if(serial!==seq.current)return; setTotal(data.total||0);
       setUsersList(Array.isArray(data.users) ? data.users : []);
     } catch (error: unknown) {
       setUsersList([]);
@@ -125,7 +133,7 @@ export default function AdminCards() {
     } finally {
       setLoading(false);
     }
-  }, [user?.schoolId, cardRole]);
+  }, [user?.schoolId, cardRole, page, activeTab, query]);
 
   const fetchSchoolLogo = useCallback(async () => {
     if (!user?.schoolId) return;
@@ -175,6 +183,7 @@ export default function AdminCards() {
         schoolId: user?.schoolId,
         action,
         classId,
+      ids:usersList.map(s=>s.id),
         userId: studentId,
       };
       const res = await fetch('/api/users/cards', {
@@ -367,34 +376,12 @@ export default function AdminCards() {
       toast.info('Aucune carte réglée et émise n’est prête à imprimer.');
       return;
     }
-    window.print();
+    if(printRef.current)void cardSheet(printRef.current).catch(()=>toast.error('Impossible de créer le PDF. Vérifiez les images.'));
   };
 
-  // Grouping logic (Only for students. Teachers will be shown in a single list)
-  const classesMap = new Map<string, { id: string; name: string; students: StudentItem[] }>();
-  classesMap.set('UNASSIGNED', { id: 'unassigned', name: 'Sans Classe', students: [] });
-
-  if (cardRole === 'STUDENT') {
-    usersList.forEach((s) => {
-      if (!s.classEnrollments || s.classEnrollments.length === 0) {
-        classesMap.get('UNASSIGNED')!.students.push(s);
-      } else {
-        s.classEnrollments.forEach((enrollment) => {
-          const cls = enrollment.class;
-          if (!classesMap.has(cls.id)) classesMap.set(cls.id, { id: cls.id, name: cls.name, students: [] });
-          classesMap.get(cls.id)!.students.push(s);
-        });
-      }
-    });
-  }
-
-  if (classesMap.get('UNASSIGNED')!.students.length === 0) classesMap.delete('UNASSIGNED');
-  const allClasses = Array.from(classesMap.values()).sort((a, b) => a.name.localeCompare(b.name));
-  
-  const filteredStudents = cardRole === 'TEACHER' 
-    ? usersList 
-    : (activeTab === 'ALL' ? usersList : activeTab === 'UNASSIGNED' ? classesMap.get('UNASSIGNED')?.students || [] : classesMap.get(activeTab)?.students || []);
-  const printableStudents = filteredStudents.filter((student) => Boolean(student.cardId) && (cardRole === 'TEACHER' || student.cardPaymentConfirmed));
+  const allClasses=[...availableClasses,{id:'UNASSIGNED',name:'Sans classe'}];
+  const filteredStudents=usersList;
+  const printableStudents=usersList.filter(s=>validCard(s)&&(cardRole==='TEACHER'||s.cardPaymentConfirmed));
 
   const StudentCard = ({ student }: { student: StudentItem }) => {
     return (
@@ -433,7 +420,7 @@ export default function AdminCards() {
           }}
           role={cardRole} 
         />
-        <div className="mt-4 w-full rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm">
+        <div className="mt-4 w-full rounded-2xl border bg-white p-4 text-left shadow-sm">
           <p className="mb-3 text-xs font-bold uppercase tracking-wide text-slate-500">Informations de la carte</p>
           <div className="grid grid-cols-1 gap-x-4 gap-y-2 text-xs sm:grid-cols-2">
             <p><span className="text-slate-500">Matricule :</span> <span className="font-semibold">{student.matricule || 'Non attribué'}</span></p>
@@ -452,29 +439,7 @@ export default function AdminCards() {
 
   return (
     <div className="space-y-6">
-      <style dangerouslySetInnerHTML={{__html: `
-        @media print {
-          body * { visibility: hidden; }
-          #print-section, #print-section * { visibility: visible; }
-          #print-section { 
-            position: absolute; 
-            left: 0; 
-            top: 0; 
-            width: 100%;
-            background: white;
-          }
-          .no-print { display: none !important; }
-          .not-printable-card { display: none !important; }
-          @page { 
-            margin: 0.5cm;
-            size: A4;
-          }
-          .break-inside-avoid {
-            break-inside: avoid;
-            page-break-inside: avoid;
-          }
-        }
-      `}} />
+
 
       {/* En-tête */}
       <div className="mb-6 rounded-xl bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-950/30 dark:to-indigo-950/30 p-6 no-print">
@@ -492,20 +457,20 @@ export default function AdminCards() {
             <div className="rounded-lg border bg-white/70 px-3 py-2 text-sm text-slate-700">Prix de la carte : <strong>{configuredCardPrice === null ? '…' : `${configuredCardPrice.toLocaleString('fr-FR')} CDF`}</strong> · configuré à la caisse</div>
             <Button variant="outline" onClick={() => void generateCards(activeTab === 'ALL' ? 'generate-all' : 'generate-class', activeTab)} disabled={generating || cardRole !== 'STUDENT' || usersList.length === 0}>
               <RefreshCw className={`w-4 h-4 mr-2 ${generating ? 'animate-spin' : ''}`} />
-              Émettre les cartes payées
+              Émettre les cartes payées du lot
             </Button>
             <Button onClick={handlePrint} disabled={printableStudents.length === 0} className="bg-blue-600 hover:bg-blue-700 text-white">
-              <Printer className="h-4 w-4 mr-2" /> Imprimer ({printableStudents.length})
+              <Printer className="h-4 w-4 mr-2" /> PDF à imprimer ({printableStudents.length})
             </Button>
           </div>
         </div>
       </div>
 
       {/* Rôle Selector Segmented Control */}
-      <div className="no-print mb-4 bg-muted/40 p-1.5 rounded-xl inline-flex gap-2">
+      <div className="no-print mb-4 bg-muted/40 p-1.5 rounded-xl inline-flex flex-wrap gap-2">
         <Button 
           variant={cardRole === 'STUDENT' ? 'default' : 'ghost'} 
-          onClick={() => { setCardRole('STUDENT'); setActiveTab('ALL'); }}
+          onClick={() => { setPage(0); setCardRole('STUDENT'); setActiveTab('ALL'); }}
           className="rounded-lg text-sm gap-2"
         >
           <Users className="w-4 h-4" />
@@ -513,7 +478,7 @@ export default function AdminCards() {
         </Button>
         <Button 
           variant={cardRole === 'TEACHER' ? 'default' : 'ghost'} 
-          onClick={() => { setCardRole('TEACHER'); setActiveTab('ALL'); }}
+          onClick={() => { setPage(0); setCardRole('TEACHER'); setActiveTab('ALL'); }}
           className="rounded-lg text-sm gap-2"
         >
           <GraduationCap className="w-4 h-4" />
@@ -524,17 +489,17 @@ export default function AdminCards() {
       {/* Onglets de filtrage par classe (Uniquement pour les élèves) */}
       {cardRole === 'STUDENT' && (
         <div className="no-print">
-          <Tabs value={activeTab} onValueChange={setActiveTab}>
+        <Tabs value={activeTab} onValueChange={v=>{setActiveTab(v);setPage(0)}}>
             <div className="overflow-x-auto pb-2">
               <TabsList className="inline-flex w-max">
                 <TabsTrigger value="ALL" className="gap-1.5">
                   Tous 
-                  <Badge variant="secondary" className="ml-1 text-xs">{usersList.length}</Badge>
+
                 </TabsTrigger>
                 {allClasses.map((c) => (
                   <TabsTrigger key={c.id} value={c.id} className="gap-1.5">
                     {c.name} 
-                    <Badge variant="secondary" className="ml-1 text-xs">{c.students.length}</Badge>
+
                   </TabsTrigger>
                 ))}
               </TabsList>
@@ -543,7 +508,12 @@ export default function AdminCards() {
         </div>
       )}
 
-      {/* Liste des cartes */}
+      <div className="flex flex-wrap items-center gap-2">
+        <Input className="w-full sm:max-w-xs" placeholder="Nom ou matricule" value={query} onChange={e=>{setPage(0);setQuery(e.target.value)}}/>
+        <Button variant="outline" disabled={!page} onClick={()=>setPage(page-1)}>Précédent</Button>
+        <span>{page+1} / {Math.max(1,Math.ceil(total/20))} · {total} résultats</span>
+        <Button variant="outline" disabled={(page+1)*20>=total} onClick={()=>setPage(page+1)}>Suivant</Button>
+      </div><p className="text-xs">Émission et impression par lot de 20. Le PDF A4 place chaque recto à côté de son verso. Imprimer à 100 %.</p>
       {loading ? (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 no-print">
           {Array.from({ length: 4 }).map((_, i) => (

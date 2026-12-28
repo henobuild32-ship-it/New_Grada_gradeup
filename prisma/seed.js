@@ -431,7 +431,7 @@ async function main() {
           typeEvaluation: 'Interrogation',
           evaluationDate: daysFromNow(-14),
           schoolYearId: schoolYear.id,
-          status: 'DRAFT',
+          status: 'VALIDATED',validatedAt:NOW,
         },
       })
     );

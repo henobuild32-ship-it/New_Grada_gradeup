@@ -31,7 +31,11 @@ export async function POST(request: NextRequest) {
         return NextResponse.json(previous.response, { status: previous.statusCode });
       }
     }
-    if (auth.role === 'TEACHER' && !(await db.course.findFirst({ where: { id: courseId || undefined, schoolId, teacherId } }))) return NextResponse.json({ error: 'Matière non affectée.' }, { status: 403 });
+    const course=typeof courseId==='string'&&courseId?await db.course.findFirst({where:{id:courseId,schoolId,deletedAt:null,...(auth.role==='TEACHER'?{teacherId}:{})}}):null;
+    if(!course)return NextResponse.json({error:'Matière non affectée.'},{status:403});
+    if(!records.length || !/^\d{4}-\d{2}-\d{2}$/.test(date)||records.some(r=>typeof r?.studentId!=='string'||!['present','absent','justified','late'].includes(r.status)))return NextResponse.json({error:'Appel invalide.'},{status:400});
+    const count=await db.user.count({where:{schoolId,id:{in:records.map(r=>r.studentId)},active:true,deletedAt:null,role:'STUDENT',classEnrollments:{some:{classId:course.classId}}}});
+    if(count!==records.length)return NextResponse.json({error:'Vérifiez les élèves de la classe.'},{status:403});
 
     try {
       await assertYearOpen(schoolId);
@@ -51,6 +55,7 @@ export async function POST(request: NextRequest) {
             },
           },
           update: {
+            deletedAt:null,source:'MANUAL',
             status: record.status || 'absent',
             reason: record.reason || '',
             teacherId,

@@ -133,7 +133,7 @@ function PageRouter({ page }: { page: PageView }) {
   if (page === 'admin-payments') return user?.role === 'LECTEUR' ? <ReaderModuleView mode="payments" /> : <AdminPayments />;
   if (page === 'admin-bulletins') return user?.role === 'LECTEUR' ? <ReaderModuleView mode="bulletins" /> : <AdminBulletins />;
   if (page === 'admin-config') return <AdminConfig />;
-  if (page === 'admin-reports') return user?.role === 'LECTEUR' ? <ReaderModuleView mode="overview" /> : <AdminReports />;
+  if (page === 'admin-reports') return user?.role === 'LECTEUR' ? <ReaderModuleView mode="reports" /> : <AdminReports />;
   if (page === 'announcements') return <Announcements />;
   if (page === 'admin-notifications') return user?.role === 'LECTEUR' ? <ReaderModuleView mode="announcements" /> : <AdminNotifications />;
   if (page === 'admin-conferences') return user?.role === 'LECTEUR' ? <ReaderModuleView mode="conferences" /> : <AdminConferences />;
@@ -147,7 +147,7 @@ function PageRouter({ page }: { page: PageView }) {
   if (page === 'admin-school-calendar') return user?.role === 'LECTEUR' ? <ReaderModuleView mode="calendar" /> : <AdminSchoolCalendar />;
   if (page === 'admin-coefficients') return user?.role === 'LECTEUR' ? <ReaderModuleView mode="coefficients" /> : <AdminCoefficients />;
   if (page === 'admin-passages') return user?.role === 'LECTEUR' ? <ReaderModuleView mode="passages" /> : <AdminPassages />;
-  if (page === 'admin-grade-validation') return user?.role === 'LECTEUR' ? <ReaderModuleView mode="bulletins" /> : <AdminGradeValidation />;
+  if (page === 'admin-grade-validation') return user?.role === 'LECTEUR' ? <ReaderModuleView mode="grades" /> : <AdminGradeValidation />;
   if (page === 'auto-report-sync') return <AutoReportSyncPanel />;
   if (page === 'cahier-cotation') return <CahierCotation />;
   if (page === 'admin-cotation-rules') return user?.role === 'LECTEUR' ? <ReaderModuleView mode="cotation" /> : <AdminCotationRules />;
@@ -191,7 +191,7 @@ function PageRouter({ page }: { page: PageView }) {
   if (page === 'parent-ai') return <ParentAI />;
   if (page === 'profile') return <ProfilePage />;
   if (page === 'messages') return <ChatPage />;
-  if (page === 'calendar') return user?.role === 'LECTEUR' ? <ReaderModuleView mode="calendar" /> : <SchoolCalendar />;
+  if (page === 'calendar') return user?.role === 'LECTEUR' ? <ReaderModuleView mode="events" /> : <SchoolCalendar />;
   if (page === 'help') return <HelpPage />;
   if (page === 'sync-center') return <SyncCenter />;
   return <AuthPage initialView="login" />;
