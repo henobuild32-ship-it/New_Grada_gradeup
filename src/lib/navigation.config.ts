@@ -136,7 +136,7 @@ export const NAV_ITEMS_BY_ROLE: Record<UserRole, NavItem[]> = {
     { label: 'Bulletins', page: 'student-bulletins', icon: Award, emoji: '🏆' },
     { label: 'Devoirs', page: 'student-homework', icon: ClipboardCheck, emoji: '📋' },
     { label: 'Absences', page: 'student-attendance', icon: Calendar, emoji: '📅' },
-    { label: 'Étudier avec Grady', page: 'student-ai', icon: Bot, emoji: '🤖' },
+    { label: 'Étudier avec Gradie', page: 'student-ai', icon: Bot, emoji: '🤖' },
     { label: 'Bibliothèque', page: 'library', icon: Library, emoji: '📚' },
     { label: 'Notifications', page: 'student-notifications', icon: Bell, emoji: '🔔' },
     { label: 'Communiqués', page: 'announcements', icon: Megaphone, emoji: '📢' },

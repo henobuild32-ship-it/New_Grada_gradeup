@@ -7,8 +7,11 @@ export function cardDates(date=new Date()){
 export function validCard(person:{cardId?:string|null;cardIssuedDate?:string;cardExpiryDate?:string},day=new Date().toISOString().slice(0,10)){
  return Boolean(person.cardId && person.cardIssuedDate && person.cardExpiryDate && person.cardIssuedDate<=day && day<person.cardExpiryDate);
 }
+export function paidCard(schoolId:string){
+ return {schoolId,month:'Carte scolaire',status:'paid',currency:'CDF',deletedAt:null};
+}
 export function cardPayment(schoolId:string,academicYear:string){
- return {schoolId,month:'Carte scolaire',status:'paid',currency:'CDF',deletedAt:null,
+ return {...paidCard(schoolId),cardIssuedDate:null,
    OR:[{academicYear}, {academicYear:'',createdAt:{gt:new Date(Date.now()-365*86400000)}}]};
 }
 export function studentName(person:{fullName:string;postName?:string|null}){

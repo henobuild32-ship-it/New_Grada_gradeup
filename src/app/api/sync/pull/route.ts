@@ -204,6 +204,9 @@ export async function GET(request: NextRequest) {
     // Les cours sont lus une fois pour les écrans visibles et les modules qui
     // en dépendent (devoirs, leçons, horaires, remises). Les autres lectures
     // partent en parallèle pour éviter d'additionner les temps SQL.
+    const familyYear = role === 'STUDENT' || role === 'PARENT'
+      ? await db.schoolYear.findFirst({where:{schoolId,deletedAt:null,status:{in:['OPEN','LOCKED']}},orderBy:{createdAt:'desc'},select:{id:true}})
+      : null;
     const courseFilter = role === 'TEACHER' ? { teacherId: userId } : { classId: { in: scopedClassIds } };
     const scopedCourseIdsPromise = db.course
       .findMany({ where: { schoolId, ...courseFilter }, select: { id: true } })
@@ -258,7 +261,7 @@ export async function GET(request: NextRequest) {
       }),
       db.schoolClass.findMany({ where: where({ id: { in: scopedClassIds } }), ...pageArgs }),
       coursesPromise,
-      db.grade.findMany({ where: where(role === 'TEACHER' ? { teacherId: userId } : { studentId: { in: scopedStudentIds },status:'VALIDATED' }), ...pageArgs }),
+      db.grade.findMany({ where: where(role === 'TEACHER' ? { teacherId: userId } : { studentId: { in: scopedStudentIds },status:'VALIDATED', schoolYearId:familyYear?.id ?? '' }), ...pageArgs }),
       role === 'TEACHER'
         ? db.homework.findMany({ where: where({ teacherId: userId }), ...pageArgs })
         : scopedCourseIdsPromise.then((courseIds) => db.homework.findMany({ where: where({ courseId: { in: courseIds } }), ...pageArgs })),
@@ -310,6 +313,7 @@ export async function GET(request: NextRequest) {
       cursor: cursor.toISOString(),
       hasMore: Object.values(entities).some((rows) => rows.length === SYNC_PULL_PAGE_SIZE),
       entityPaging: false,
+      ...(['STUDENT','PARENT'].includes(role) ? { schoolId, schoolYearId: familyYear?.id ?? '' } : {}),
       entities,
       counts: Object.fromEntries(Object.entries(entities).map(([k, v]) => [k, (v as unknown[]).length])),
     });

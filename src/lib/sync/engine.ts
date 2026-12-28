@@ -211,6 +211,8 @@ async function pullDelta(onPageApplied?: (records: number, entity: string) => vo
     return await res.json() as {
       cursor?: string | null;
       hasMore?: boolean;
+      schoolId?: string;
+      schoolYearId?: string;
       entityPaging?: boolean;
       hasMoreEntities?: string[];
       entities?: Record<string, Record<string, unknown>[]>;
@@ -219,6 +221,9 @@ async function pullDelta(onPageApplied?: (records: number, entity: string) => vo
   };
 
   const applyEntities = async (data: Awaited<ReturnType<typeof fetchPage>>, entityLabel: string) => {
+    if (data.schoolId && typeof data.schoolYearId === 'string') {
+      await getLocalDB().syncMeta.put({key: 'gradeup.year.' + data.schoolId, value: data.schoolYearId});
+    }
     if (!data.entities) {
       onPageApplied?.(0, entityLabel);
       return;

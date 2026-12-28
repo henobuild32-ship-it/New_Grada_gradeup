@@ -1,13 +1,13 @@
 'use client';
 
-import { useCallback, useState } from 'react';
+import { useState } from 'react';
 import { useAppStore } from '@/lib/store';
 import type { UserInfo, GradeInfo } from '@/lib/types';
-import { useEntityListState } from '@/lib/offline/hooks';
+import { familyGradeViews } from '@/lib/family-grades';
+import { useFamilyGrades } from '@/lib/offline/family-grades';
 import { useParentChildren } from '@/lib/offline/parent-children';
 import { usePersistedChildSelection } from '@/lib/offline/child-selection';
-import type { GradeRecord } from '@/lib/offline/db';
-import type { LocalRecord } from '@/lib/offline/types';
+
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -24,67 +24,24 @@ import {
   TrendingUp, BookOpen, Award, BarChart3, AlertTriangle, RefreshCw,
 } from 'lucide-react';
 
-function extractGrades(data: unknown): Record<string, unknown>[] {
-  if (typeof data !== 'object' || data === null || !('grades' in data)) return [];
-  const grades = (data as { grades?: unknown }).grades;
-  return Array.isArray(grades)
-    ? grades.filter((grade): grade is Record<string, unknown> => typeof grade === 'object' && grade !== null)
-    : [];
-}
 
-function gradeMatchesTrimester(grade: GradeRecord, trimester: string): boolean {
-  const term = String(grade.trimester ?? grade.period ?? '');
-  // Un semestre regroupe ses deux périodes + l'examen correspondant.
-  if (trimester === 'S1') return ['1', 'P1', 'P2', 'EX1'].includes(term);
-  if (trimester === 'S2') return ['2', 'P3', 'P4', 'EX2'].includes(term);
-  if (trimester === '1') return ['1', 'P1', 'P2', 'EX1'].includes(term);
-  if (trimester === '2') return ['2', 'P3', 'P4', 'EX2'].includes(term);
-  return term === trimester;
-}
-
-// Même ordre que l'onglet "Notes" de l'élève : P1 → P2 → 1er semestre →
-// P3 → P4 → 2e semestre (aucun 3e trimestre au secondaire RDC).
-const PERIOD_VIEWS: { value: string; label: string }[] = [
-  { value: 'P1', label: '1ère période' },
-  { value: 'P2', label: '2ème période' },
-  { value: 'S1', label: '1er semestre' },
-  { value: 'P3', label: '3ème période' },
-  { value: 'P4', label: '4ème période' },
-  { value: 'S2', label: '2ème semestre' },
-];
-
-function viewToApiTrimester(value: string): string {
-  if (value === 'S1') return '1';
-  if (value === 'S2') return '2';
-  return value;
-}
 
 export default function ParentGrades() {
   const { user } = useAppStore();
-  const [trimester, setTrimester] = useState('P1');
+  const [chosen, setTrimester] = useState('P1');
   const schoolId = user?.schoolId || '';
   const childrenState = useParentChildren(user?.role === 'PARENT' ? user.id : undefined, schoolId);
   const children = childrenState.data as unknown as UserInfo[];
   const { selectedChildId, selectChild } = usePersistedChildSelection(user?.id ?? '', children.map((child) => child.id));
-  const gradeFilter = useCallback(
-    (record: LocalRecord) => {
-      const grade = record as GradeRecord;
-      return grade.studentId === selectedChildId && gradeMatchesTrimester(grade, trimester);
-    },
-    [selectedChildId, trimester]
-  );
-  const gradeState = useEntityListState<GradeRecord>('grades', schoolId, {
-    remoteUrl: selectedChildId
-      ? `/api/grades?schoolId=${encodeURIComponent(schoolId)}&studentId=${encodeURIComponent(selectedChildId)}&trimester=${encodeURIComponent(viewToApiTrimester(trimester))}`
-      : undefined,
-    extract: extractGrades,
-    filter: gradeFilter,
-  });
+  const selectedChild = children.find(child => child.id === selectedChildId);
+  const views = familyGradeViews(selectedChild?.classEnrollments?.[0]?.class);
+  const trimester = views.some(view => view.key === chosen) ? chosen : views[0].key;
+  const gradeState = useFamilyGrades(schoolId, selectedChildId ?? '', trimester);
   const grades = gradeState.data as unknown as GradeInfo[];
   const loading = gradeState.loading;
   const loadingChildren = childrenState.loading;
 
-  const selectedChild = children.find((child) => child.id === selectedChildId);
+
 
   const gradesByCourse = (Array.isArray(grades) ? grades : []).reduce<Record<string, GradeInfo[]>>((acc, grade) => {
     const key = grade.courseId;
@@ -220,8 +177,8 @@ export default function ParentGrades() {
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {PERIOD_VIEWS.map((view) => (
-                <SelectItem key={view.value} value={view.value}>{view.label}</SelectItem>
+                {views.map((view) => (
+                  <SelectItem key={view.key} value={view.key}>{view.label}</SelectItem>
               ))}
             </SelectContent>
           </Select>

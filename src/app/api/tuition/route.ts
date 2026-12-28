@@ -1,3 +1,4 @@
+import { validCard } from '@/lib/card-validity';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { db } from '@/lib/db';
@@ -52,7 +53,7 @@ export async function GET(request: NextRequest) {
       select: {
         id: true,
         fullName: true,
-        matricule: true,
+        matricule: true, cardId:true, cardIssuedDate:true, cardExpiryDate:true,
         parentId: true,
         classEnrollments: {
           where: { class: { schoolId: auth.schoolId, deletedAt: null } },
@@ -62,7 +63,7 @@ export async function GET(request: NextRequest) {
         },
         payments: {
           where: { schoolId: auth.schoolId, deletedAt: null, status: 'paid' },
-          select: { id: true, amount: true, currency: true, status: true, month: true, method: true, createdAt: true, receiptNumber: true },
+          select: { id: true, cardIssuedDate:true, academicYear:true, amount: true, currency: true, status: true, month: true, method: true, createdAt: true, receiptNumber: true },
           orderBy: { createdAt: 'desc' },
         },
       },
@@ -90,7 +91,7 @@ export async function GET(request: NextRequest) {
       isParent
         ? Promise.resolve([])
         : db.schoolClass.findMany({ where: { schoolId: auth.schoolId, deletedAt: null }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
-      db.school.findUnique({ where: { id: auth.schoolId }, select: { currency: true, studentCardPriceCdf: true } }),
+      db.school.findUnique({ where: { id: auth.schoolId }, select: { currency: true, academicYear:true, studentCardPriceCdf: true } }),
     ]);
 
     const today = new Date().toISOString().slice(0, 10);
@@ -110,7 +111,7 @@ export async function GET(request: NextRequest) {
         if (item.status === 'PAID') paidByCurrency[item.currency] = (paidByCurrency[item.currency] ?? 0) + item.amount;
       }
       for (const payment of student.payments) {
-        if (!linkedPaymentIds.has(payment.id)) paidByCurrency[payment.currency] = (paidByCurrency[payment.currency] ?? 0) + payment.amount;
+        if (payment.month !== 'Carte scolaire' && !linkedPaymentIds.has(payment.id)) paidByCurrency[payment.currency] = (paidByCurrency[payment.currency] ?? 0) + payment.amount;
       }
 
       const expectedByCurrency: Record<string, number> = {};
@@ -141,7 +142,12 @@ export async function GET(request: NextRequest) {
         fees: expectedFees,
         installments: studentInstallments.map((item) => ({ ...item, isOverdue: isOverdue(item.dueDate, item.status, today) })),
         lastPayment: student.payments[0] ?? null,
-        cardPaid: !school?.studentCardPriceCdf || student.payments.some((payment) => payment.month === 'Carte scolaire' && payment.currency === 'CDF' && payment.amount === school.studentCardPriceCdf),
+        cardPaid: !school?.studentCardPriceCdf || student.payments.some((payment) => payment.month === 'Carte scolaire' && payment.currency === 'CDF' && (
+          payment.cardIssuedDate !== null
+            ? validCard(student) && payment.cardIssuedDate === student.cardIssuedDate
+            : payment.academicYear === school.academicYear ||
+              (!payment.academicYear && payment.createdAt.getTime() > Date.now() - 365 * 86400000)
+        )),
       };
     });
 

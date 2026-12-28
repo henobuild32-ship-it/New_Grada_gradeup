@@ -1,4 +1,4 @@
-import {cardPayment,cardDates} from '@/lib/card-validity';
+import {paidCard,cardPayment,cardDates,validCard} from '@/lib/card-validity';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { db } from '@/lib/db';
@@ -145,9 +145,9 @@ export async function GET(request: NextRequest) {
       where.active=true;
       const school=await db.school.findUniqueOrThrow({where:{id:schoolId},select:{studentCardPriceCdf:true,academicYear:true}});
       const [total,list]=await Promise.all([db.user.count({where}),db.user.findMany({where,orderBy:[{fullName:'asc'},{id:'asc'}],skip:page*20,take:20,omit:{password:true,parentCode:true,authVersion:true},include:{
-       classEnrollments:{include:{class:true}},payments:{where:cardPayment(schoolId,school.academicYear),select:{id:true},take:1}
+       classEnrollments:{include:{class:true}},payments:{where:{...paidCard(schoolId),OR:[{cardIssuedDate:{not:null}},cardPayment(schoolId,school.academicYear)]},select:{cardIssuedDate:true}}
       }})]);
-      return NextResponse.json({total,users:list.map(({payments,...u})=>({...u,cardPaymentConfirmed:!school.studentCardPriceCdf||payments.length>0}))});
+      return NextResponse.json({total,users:list.map(({payments,...u})=>({...u,cardPaymentConfirmed:!school.studentCardPriceCdf||payments.some(p=>p.cardIssuedDate===(validCard(u)?u.cardIssuedDate:null))}))});
     }
     if (auth.role === 'LECTEUR') {
       const users = await db.user.findMany({

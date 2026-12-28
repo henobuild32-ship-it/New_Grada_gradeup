@@ -24,7 +24,7 @@ export default async function AppPage({
   }
   // The former public CTA linked straight to `?view=login`. Keep that legacy
   // URL working as the new app entry so old tabs/bookmarks still see both paths.
-  const initialAuthView = viewValue === 'login'
+  const initialAuthView = viewValue === 'sign-in' ? 'login' : viewValue === 'login'
     ? 'entry'
     : AUTH_VIEWS.has(viewValue as LandingAction)
       ? (viewValue as LandingAction)

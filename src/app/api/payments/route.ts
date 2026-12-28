@@ -1,4 +1,4 @@
-import {cardPayment} from '@/lib/card-validity';
+import {cardPayment,paidCard,validCard} from '@/lib/card-validity';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { authenticateRequestActive, AuthError } from '@/lib/auth/authenticate';
@@ -112,7 +112,7 @@ export async function POST(request: NextRequest) {
     // Vérifier que l'élève appartient à l'école.
     const student = await db.user.findUnique({
       where: { id: parsed.studentId },
-      select: { id: true, schoolId: true, parentId: true, fullName: true, role: true, active: true, deletedAt: true },
+      select: { id: true, schoolId: true, parentId: true, fullName: true, cardId:true, cardIssuedDate:true, cardExpiryDate:true, role: true, active: true, deletedAt: true },
     });
     if (!student || student.role !== 'STUDENT' || !student.active || student.deletedAt || student.schoolId !== schoolId) {
       throw new ApiError('Élève introuvable dans votre établissement.', 404, 'STUDENT_NOT_FOUND');
@@ -160,7 +160,7 @@ export async function POST(request: NextRequest) {
         throw new ApiError('Le paiement de la carte doit correspondre exactement au prix configuré en CDF et être confirmé.', 400, 'CARD_PAYMENT_AMOUNT_MISMATCH');
       }
       const existingCardPayment = await db.payment.findFirst({
-        where: { ...cardPayment(schoolId,school.academicYear),studentId:parsed.studentId },
+        where: { studentId:parsed.studentId,OR:[cardPayment(schoolId,school.academicYear),...(validCard(student)?[{...paidCard(schoolId),cardIssuedDate:student.cardIssuedDate}]:[])] },
         select: { id: true },
       });
       if (existingCardPayment) throw new ApiError('Le paiement de la carte est déjà enregistré pour cet élève.', 409, 'CARD_PAYMENT_ALREADY_RECORDED');
@@ -177,6 +177,17 @@ export async function POST(request: NextRequest) {
       receiptNumber = await assignReceiptNumber(schoolId);
       try {
         payment = await db.$transaction(async (tx) => {
+          if (parsed.month === STUDENT_CARD_PAYMENT_LABEL && school) {
+            await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${student.id} AND "schoolId" = ${schoolId} FOR UPDATE`;
+            const latest = await tx.user.findUniqueOrThrow({where:{id:student.id},select:{cardId:true,cardIssuedDate:true,cardExpiryDate:true}});
+            const duplicate = await tx.payment.findFirst({
+              where: {studentId:student.id,OR:[cardPayment(schoolId,school.academicYear),
+                ...(validCard(latest)?[{...paidCard(schoolId),cardIssuedDate:latest.cardIssuedDate}]:[])]},
+              select:{id:true,idempotencyKey:true},
+            });
+            if (duplicate && (!idempotencyKey || duplicate.idempotencyKey !== idempotencyKey))
+              throw new ApiError('Le paiement de la carte est déjà enregistré pour cet élève.',409,'CARD_PAYMENT_ALREADY_RECORDED');
+          }
           const created = await tx.payment.create({
             data: {
               schoolId,

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { familyGradeKeys } from '@/lib/family-grades';
 import { db } from '@/lib/db';
 import { Prisma } from '@prisma/client';
 import { authenticateRequest, AuthError } from '@/lib/auth/authenticate';
@@ -104,7 +105,7 @@ export async function GET(request: NextRequest) {
     if(auth.role==='CAISSIER')return NextResponse.json({error:'Accès refusé'},{status:403});
     if(auth.role==='PARENT')where.student={parentId:auth.userId,schoolId};
     const yearScope=await db.schoolYear.findFirst({where:{schoolId,status:{in:['OPEN','LOCKED']},deletedAt:null},orderBy:{createdAt:'desc'}});
-    if(yearScope)where.schoolYearId=yearScope.id;
+    if(yearScope || auth.role==='PARENT'||auth.role==='STUDENT')where.schoolYearId=yearScope?.id ?? '';
 
     if (studentId) {
       if (auth.role === 'PARENT') {
@@ -145,7 +146,7 @@ export async function GET(request: NextRequest) {
     if (trimester) {
       // A trimester includes its monthly periods (P1/P2/EX1, P3/P4/EX2), so a
       // student sees ALL their points for the selected trimester.
-      where.trimester =
+      where.trimester = searchParams.get('familyView') === '1' ? { in: familyGradeKeys(trimester) } :
         trimester === '1'
           ? { in: ['1', 'P1', 'P2', 'EX1'] }
           : trimester === '2'
@@ -208,6 +209,7 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json({
       grades: enriched,
+      schoolYearId: yearScope?.id ?? '',
       pagination: {
         limit,
         hasMore,

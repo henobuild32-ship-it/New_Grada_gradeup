@@ -526,6 +526,7 @@ model Payment {
   currency      String    @default("USD")
   receiptNumber String?   @unique
   academicYear  String    @default("")
+  cardIssuedDate String?
   idempotencyKey String?
   version       Int       @default(1)
   createdAt     DateTime  @default(now())
@@ -540,6 +541,7 @@ model Payment {
   @@index([schoolId, month])
   @@index([schoolId, receiptNumber])
   @@unique([schoolId, idempotencyKey])
+  @@unique([studentId, cardIssuedDate])
 }
 
 model Message {

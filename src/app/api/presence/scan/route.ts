@@ -14,7 +14,7 @@ function extractCardCode(value: string) {
 }
 
 import {assertYearOpen} from '@/lib/year-status';
-import {validCard,cardPayment} from '@/lib/card-validity';
+import {validCard,paidCard} from '@/lib/card-validity';
 
 export async function POST(request:NextRequest){
  const error=(error:string,status:number)=>NextResponse.json({error},{status});
@@ -40,7 +40,7 @@ export async function POST(request:NextRequest){
  ...(course?{classEnrollments:{some:{classId:course.classId}}}:{})},select:{id:true,role:true,fullName:true,cardId:true,cardIssuedDate:true,cardExpiryDate:true,school:{select:{academicYear:true,studentCardPriceCdf:true}}}});
  if(!person)return error('Carte inconnue ou hors de cette classe.',404);
  if(!validCard(person,date))return error('Carte expirée ou pas encore valide.',403);
- if(person.role==='STUDENT'&&person.school.studentCardPriceCdf>0&&!await db.payment.count({where:{...cardPayment(schoolId,person.school.academicYear),studentId:person.id}}))return error('Carte sans règlement confirmé.',403);
+ if(person.role==='STUDENT'&&person.school.studentCardPriceCdf>0&&!await db.payment.count({where:{...paidCard(schoolId),studentId:person.id,cardIssuedDate:person.cardIssuedDate}}))return error('Carte sans règlement confirmé.',403);
  const user={id:person.id,role:person.role,fullName:person.fullName};
  const duplicate=()=>NextResponse.json({duplicate:true,user,error:'Pointage déjà enregistré.'},{status:body.replaySafe?200:409});
  const saved=await db.$transaction(async tx=>{

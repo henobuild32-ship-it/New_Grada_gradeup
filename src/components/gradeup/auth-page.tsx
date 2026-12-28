@@ -881,19 +881,23 @@ export default function AuthPage({ initialView }: { initialView?: LandingAction 
               <div className="space-y-3">
                 {choosingCreation ? (
                   <>
-                    <Button type="button" variant="outline" onClick={() => setView('register-school')} className="h-auto min-h-[76px] w-full justify-between rounded-2xl border-slate-200 p-4 text-left hover:border-blue-300 hover:bg-blue-50/60 dark:border-white/10 dark:hover:border-blue-800 dark:hover:bg-blue-950/30">
+                    <Button asChild variant="outline" className="h-auto min-h-[76px] w-full justify-between rounded-2xl border-slate-200 p-4 text-left hover:border-blue-300 hover:bg-blue-50/60 dark:border-white/10 dark:hover:border-blue-800 dark:hover:bg-blue-950/30">
+                      <a href="/app?view=register-school" onClick={event => { event.preventDefault(); setView('register-school'); }}>
                       <span className="flex min-w-0 items-center gap-3">
                         <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300"><School className="size-5" /></span>
                         <span className="min-w-0"><span className="block font-bold">Créer mon école</span><span className="mt-1 block whitespace-normal text-xs font-normal leading-relaxed text-slate-600 dark:text-slate-300">Pour la direction qui configure GradeUp pour son établissement.</span></span>
                       </span>
                       <ChevronRight className="ml-2 size-5 shrink-0 text-slate-400" />
+                      </a>
                     </Button>
-                    <Button type="button" variant="outline" onClick={() => setView('register-user')} className="h-auto min-h-[76px] w-full justify-between rounded-2xl border-slate-200 p-4 text-left hover:border-blue-300 hover:bg-blue-50/60 dark:border-white/10 dark:hover:border-blue-800 dark:hover:bg-blue-950/30">
+                    <Button asChild variant="outline" className="h-auto min-h-[76px] w-full justify-between rounded-2xl border-slate-200 p-4 text-left hover:border-blue-300 hover:bg-blue-50/60 dark:border-white/10 dark:hover:border-blue-800 dark:hover:bg-blue-950/30">
+                      <a href="/app?view=register-user" onClick={event => { event.preventDefault(); setView('register-user'); }}>
                       <span className="flex min-w-0 items-center gap-3">
                         <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300"><Users className="size-5" /></span>
                         <span className="min-w-0"><span className="block font-bold">Rejoindre mon école</span><span className="mt-1 block whitespace-normal text-xs font-normal leading-relaxed text-slate-600 dark:text-slate-300">Pour un élève, un parent ou un membre du personnel avec son code.</span></span>
                       </span>
                       <ChevronRight className="ml-2 size-5 shrink-0 text-slate-400" />
+                      </a>
                     </Button>
                     <button type="button" onClick={() => setView('entry')} className="mt-2 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl px-3 text-sm font-semibold text-slate-600 transition hover:bg-slate-100 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-white/10 dark:hover:text-white">
                       <ArrowLeft className="size-4" /> Retour au choix précédent
@@ -901,19 +905,23 @@ export default function AuthPage({ initialView }: { initialView?: LandingAction 
                   </>
                 ) : (
                   <>
-                    <Button type="button" onClick={() => setView('login')} className="h-auto min-h-[76px] w-full justify-between rounded-2xl bg-blue-700 p-4 text-left text-white shadow-md shadow-blue-900/10 hover:bg-blue-800">
+                    <Button asChild className="h-auto min-h-[76px] w-full justify-between rounded-2xl bg-blue-700 p-4 text-left text-white shadow-md shadow-blue-900/10 hover:bg-blue-800">
+                      <a href="/app?view=sign-in" onClick={event => { event.preventDefault(); setView('login'); }}>
                       <span className="flex min-w-0 items-center gap-3">
                         <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-white/15"><UserCheck className="size-5" /></span>
                         <span className="min-w-0"><span className="block font-bold">Se connecter</span><span className="mt-1 block whitespace-normal text-xs font-normal leading-relaxed text-blue-100">J’ai déjà un compte GradeUp.</span></span>
                       </span>
                       <ArrowRight className="ml-2 size-5 shrink-0" />
+                      </a>
                     </Button>
-                    <Button type="button" variant="outline" onClick={() => setView('create-choice')} className="h-auto min-h-[76px] w-full justify-between rounded-2xl border-slate-200 p-4 text-left hover:border-blue-300 hover:bg-blue-50/60 dark:border-white/10 dark:hover:border-blue-800 dark:hover:bg-blue-950/30">
+                    <Button asChild variant="outline" className="h-auto min-h-[76px] w-full justify-between rounded-2xl border-slate-200 p-4 text-left hover:border-blue-300 hover:bg-blue-50/60 dark:border-white/10 dark:hover:border-blue-800 dark:hover:bg-blue-950/30">
+                      <a href="/app?view=create-choice" onClick={event => { event.preventDefault(); setView('create-choice'); }}>
                       <span className="flex min-w-0 items-center gap-3">
                         <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300"><User className="size-5" /></span>
                         <span className="min-w-0"><span className="block font-bold">Créer un compte</span><span className="mt-1 block whitespace-normal text-xs font-normal leading-relaxed text-slate-600 dark:text-slate-300">Créer une école ou rejoindre un établissement existant.</span></span>
                       </span>
                       <ChevronRight className="ml-2 size-5 shrink-0 text-slate-400" />
+                      </a>
                     </Button>
                   </>
                 )}
@@ -921,8 +929,7 @@ export default function AuthPage({ initialView }: { initialView?: LandingAction 
 
               <p className="mt-6 border-t border-slate-100 pt-5 text-center text-xs leading-relaxed text-slate-500 dark:border-white/10 dark:text-slate-400">
                 {choosingCreation ? 'Tu as déjà un compte ?' : 'Ton établissement doit être inscrit pour créer un accès membre.'}{' '}
-                {!choosingCreation && <button type="button" onClick={() => setView('login')} className="font-bold text-blue-700 hover:underline dark:text-blue-300">Se connecter</button>}
-                {choosingCreation && <button type="button" onClick={() => setView('entry')} className="font-bold text-blue-700 hover:underline dark:text-blue-300">Retour</button>}
+                {choosingCreation && <button type="button" onClick={() => setView('login')} className="font-bold text-blue-700 hover:underline dark:text-blue-300">Se connecter</button>}
               </p>
             </section>
           </div>
@@ -956,25 +963,25 @@ export default function AuthPage({ initialView }: { initialView?: LandingAction 
               </div>
 
             {/* Choix du profil de connexion : le rôle réel reste déterminé par le compte. */}
-            <div className="grid grid-cols-3 gap-1 rounded-2xl bg-slate-100 p-1.5 dark:bg-slate-800">
+            <div className="grid grid-cols-2 gap-1 rounded-2xl bg-slate-100 p-1.5 dark:bg-slate-800">
               <button
                 type="button"
                 onClick={() => { setLoginIsAdmin(false); setLoginRole('STUDENT'); }}
                 aria-pressed={!loginIsAdmin && loginRole !== 'CAISSIER'}
-                className={`min-h-11 rounded-xl px-1.5 py-2 text-[10px] font-bold transition-all sm:px-3 sm:text-xs ${
+                className={`col-span-2 min-h-11 rounded-xl px-1.5 py-2 text-xs font-bold transition-all sm:px-3 sm:text-sm ${
                   !loginIsAdmin && loginRole !== 'CAISSIER'
                     ? 'bg-card text-foreground shadow-sm'
                     : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
                 <User className="mr-1 inline size-3 sm:mr-1.5 sm:size-3.5" />
-                Élève · Prof · Parent · Lecteur
+                Élève · Professeur · Parent · Lecteur
               </button>
               <button
                 type="button"
                 onClick={() => { setLoginIsAdmin(false); setLoginRole('CAISSIER'); }}
                 aria-pressed={!loginIsAdmin && loginRole === 'CAISSIER'}
-                className={`min-h-11 rounded-xl px-1.5 py-2 text-[10px] font-bold transition-all sm:px-3 sm:text-xs ${
+                className={`min-h-11 rounded-xl px-1.5 py-2 text-xs font-bold transition-all sm:px-3 sm:text-sm ${
                   !loginIsAdmin && loginRole === 'CAISSIER'
                     ? 'bg-card text-foreground shadow-sm'
                     : 'text-muted-foreground hover:text-foreground'
@@ -987,7 +994,7 @@ export default function AuthPage({ initialView }: { initialView?: LandingAction 
                 type="button"
                 onClick={() => setLoginIsAdmin(true)}
                 aria-pressed={loginIsAdmin}
-                className={`min-h-11 rounded-xl px-1.5 py-2 text-[10px] font-bold transition-all sm:px-3 sm:text-xs ${
+                className={`min-h-11 rounded-xl px-1.5 py-2 text-xs font-bold transition-all sm:px-3 sm:text-sm ${
                   loginIsAdmin
                     ? 'bg-card text-foreground shadow-sm'
                     : 'text-muted-foreground hover:text-foreground'
@@ -1024,7 +1031,7 @@ export default function AuthPage({ initialView }: { initialView?: LandingAction 
                     </Label>
                     <Input
                       id="login-identity"
-                      placeholder={loginRole === 'CAISSIER' ? 'caissier@ecole.cd' : 'Jean Dupont  ou  jean@exemple.com'}
+                      placeholder={loginRole === 'CAISSIER' ? 'caissier@ecole.cd' : 'Nom ou email'}
                       value={loginIdentity}
                       onChange={(e) => setLoginIdentity(e.target.value)}
                       autoComplete="username"
