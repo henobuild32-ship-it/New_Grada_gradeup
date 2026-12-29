@@ -94,6 +94,21 @@ export async function PUT(
     // Multi-tenant : même école uniquement
     assertSchool(auth, existing.schoolId);
 
+    const nextEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    const changingEmail = email !== undefined && nextEmail !== existing.email.trim().toLowerCase();
+    if (changingEmail) {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail) || nextEmail.length > 254)
+        return NextResponse.json({error:'Adresse e-mail invalide.'},{status:400});
+      if (isSelf && (typeof body.emailPassword !== 'string' || !await verifyPassword(body.emailPassword, existing.password)))
+        return NextResponse.json({error:'Confirmez le changement d’adresse avec votre mot de passe actuel dans votre profil.'},{status:403});
+      const conflict = await db.user.findFirst({
+        where:{id:{not:id},active:true,deletedAt:null,email:{equals:nextEmail,mode:'insensitive'},
+          OR:[{schoolId:auth.schoolId},{role:existing.role === 'ADMIN' ? 'ADMIN' : {not:'ADMIN'}}]},
+        select:{id:true},
+      });
+      if (conflict) return NextResponse.json({error:'Cette adresse ne peut pas être utilisée pour ce compte.'},{status:409});
+    }
+
     // Gender must be M or F
     if (gender !== undefined && gender !== 'M' && gender !== 'F') {
       return NextResponse.json({ error: 'Le sexe doit être M ou F.' }, { status: 400 });
@@ -120,10 +135,6 @@ export async function PUT(
 
     }
 
-    // Self-update : uniquement les champs de profil.
-    // Privilégiés (role, parentId, isTitulaire, matricule, email, mot de passe direct…)
-    // réservés à l'ADMIN — silencieusement ignorés côté self pour ne pas casser le front
-    // (profile-page envoie notamment `email`).
     const roleChanged = isAdmin && role !== undefined && role !== existing.role;
     if (roleChanged && (existing.role === 'LECTEUR' || existing.role === 'CAISSIER' || role === 'LECTEUR' || role === 'CAISSIER')) {
       return NextResponse.json({ error: 'Le rôle Lecteur ou Caissier est géré par son code de confidentialité et ne peut pas être modifié ici.' }, { status: 409 });
@@ -155,9 +166,9 @@ export async function PUT(
         ...(postName !== undefined && { postName }),
         ...(address !== undefined && { address }),
         ...(parentPhone !== undefined && { parentPhone }),
-        ...((changingPassword || roleChanged) && {authVersion:{increment:1}}),
+        ...((changingPassword || changingEmail || roleChanged) && {authVersion:{increment:1}}),
         ...(newPassword !== undefined && { password: await hashPassword(newPassword) }),
-        ...(isAdmin && email !== undefined && { email }),
+        ...(changingEmail && { email: nextEmail }),
         ...(isAdmin && password !== undefined && newPassword === undefined && { password: await hashPassword(password) }),
         ...(isAdmin && role !== undefined && { role }),
         ...(isAdmin && parentId !== undefined && { parentId: parentId || null }),
@@ -227,7 +238,7 @@ export async function PUT(
     const {password: _password,...safe}=user;
     const confirmed=user.role!=='STUDENT'||!user.school.studentCardPriceCdf||await db.payment.count({where:{...(user.cardId?{...paidCard(auth.schoolId),cardIssuedDate:user.cardIssuedDate}:cardPayment(auth.schoolId,user.school.academicYear)),studentId:user.id}})>0;
     const response = NextResponse.json({user:{...safe,cardPaymentConfirmed:confirmed}});
-    if (isSelf && changingPassword && !roleChanged) setAuthCookies(response, user, user.school);
+    if (isSelf && (changingPassword || changingEmail) && !roleChanged) setAuthCookies(response, user, user.school);
     return response;
   } catch (err: unknown) {
     return handleApiError(err);

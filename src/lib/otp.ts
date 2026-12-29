@@ -139,6 +139,8 @@ export async function resetPasswordWithOtp(userId: string, code: string, passwor
           orderBy: { createdAt: 'desc' },
         });
         if (!record || record.wrongAttempts >= MAX_ATTEMPTS) return null;
+        const account = await tx.user.findUnique({where:{id:userId},select:{email:true,active:true,deletedAt:true}});
+        if (!account?.active || account.deletedAt || account.email.trim().toLowerCase() !== record.email.trim().toLowerCase()) return null;
 
         if (!verifyOtpHash(code, record.otpSalt, record.otpHash)) {
           const nextAttempts = record.wrongAttempts + 1;
@@ -194,6 +196,8 @@ export async function checkOtpCode(userId: string, code: string): Promise<boolea
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const record = await getActivePasswordReset(userId);
     if (!record || record.wrongAttempts >= MAX_ATTEMPTS) return false;
+    const account = await db.user.findUnique({where:{id:userId},select:{email:true,active:true,deletedAt:true}});
+    if (!account?.active || account.deletedAt || account.email.trim().toLowerCase() !== record.email.trim().toLowerCase()) return false;
 
     if (verifyOtpHash(code, record.otpSalt, record.otpHash)) return true;
 

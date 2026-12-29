@@ -12,7 +12,20 @@ export async function createGradeUpWorker(){
       const file=code+'.traineddata.gz';
       await copyFile(join(process.cwd(),'node_modules','@tesseract.js-data',code,'4.0.0_best_int',file),join(dir,file));
     }
-    return await createWorker(langs,undefined,{langPath:dir,cacheMethod:'none',logger:()=>undefined});
+    // Un démarrage incomplet du worker ne doit pas bloquer la requête jusqu’au délai Vercel.
+    const loading = createWorker(langs,undefined,{langPath:dir,cacheMethod:'none',logger:()=>undefined,errorHandler:()=>undefined});
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        loading,
+        new Promise<never>((_,reject)=>{
+          timer=setTimeout(()=>reject(new Error('Le service OCR ne démarre pas. Réessayez avec une seule page.')),15000);
+        }),
+      ]);
+    } catch(error) {
+      void loading.then(worker=>worker.terminate()).catch(()=>undefined);
+      throw error;
+    } finally {clearTimeout(timer);}
   } finally {
     await Promise.all(langs.map(code=>unlink(join(dir,code+'.traineddata.gz')).catch(()=>undefined)));
     await rmdir(dir).catch(()=>undefined);

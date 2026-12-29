@@ -37,6 +37,8 @@ const roleLabels: Record<string, string> = {
   TEACHER: 'Professeur',
   STUDENT: 'Élève',
   PARENT: 'Parent',
+  CAISSIER: 'Caissier(ère)',
+  LECTEUR: 'Lecteur',
 };
 
 export default function ProfilePage() {
@@ -45,6 +47,8 @@ export default function ProfilePage() {
 
   const [name, setName] = useState(user?.fullName || '');
   const [email, setEmail] = useState(user?.email || '');
+  const [emailPassword, setEmailPassword] = useState('');
+  const changingEmail = email.trim().toLowerCase() !== (user?.email || '').trim().toLowerCase();
   const [saving, setSaving] = useState(false);
   const [photoUploading, setPhotoUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -151,8 +155,8 @@ export default function ProfilePage() {
   };
 
   const handleSaveProfile = async () => {
-    if (!name.trim() || !email.trim()) {
-      toast({ title: 'Erreur', description: 'Veuillez remplir tous les champs obligatoires.', variant: 'destructive' });
+    if (!name.trim() || (changingEmail && (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) || !emailPassword))) {
+      toast({ title: 'Erreur', description: 'Vérifiez votre nom, votre e-mail et le mot de passe de confirmation.', variant: 'destructive' });
       return;
     }
 
@@ -161,7 +165,7 @@ export default function ProfilePage() {
       const res = await fetch(`/api/users/${user.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fullName: name.trim(), email: email.trim(), photoUrl: user.photoUrl }),
+        body: JSON.stringify({ fullName: name.trim(), ...(changingEmail && {email: email.trim(), emailPassword}), photoUrl: user.photoUrl }),
       });
 
       if (!res.ok) {
@@ -172,6 +176,7 @@ export default function ProfilePage() {
 
       const updated = await res.json();
       if (updated.user) {
+        setEmailPassword('');
         setUser({ ...user, fullName: updated.user.fullName, email: updated.user.email });
       }
       toast({ title: 'Succès', description: 'Profil mis à jour avec succès !' });
@@ -475,6 +480,13 @@ export default function ProfilePage() {
               </div>
             </div>
           </div>
+          {changingEmail && (
+            <div className="space-y-2">
+              <Label htmlFor="email-password">Mot de passe actuel pour changer l’adresse de récupération</Label>
+              <Input id="email-password" type="password" autoComplete="current-password" value={emailPassword} onChange={event=>setEmailPassword(event.target.value)} />
+              <p className="text-xs text-muted-foreground">Les prochains codes de récupération seront envoyés à cette adresse.</p>
+            </div>
+          )}
           <Button
             onClick={handleSaveProfile}
             disabled={saving}
