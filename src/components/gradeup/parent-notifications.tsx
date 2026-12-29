@@ -126,7 +126,7 @@ export function RoleNotificationInbox({ targetRole }: { targetRole: UserRole }) 
             <h1 className="text-2xl font-bold">Notifications</h1>
             <p className="text-sm text-muted-foreground mt-1">Messages et annonces de l&apos;école</p>
           </div>
-          {unreadCount > 0 && (
+          {targetRole!=='LECTEUR' && unreadCount > 0 && (
             <Button variant="outline" size="sm" onClick={markAllAsRead} className="gap-2 text-blue-600 border-blue-200 hover:bg-blue-50 hover:scale-[1.02] active:scale-[0.98] transition-all">
               <CheckCheck className="size-4" />Tout marquer comme lu
             </Button>
@@ -140,12 +140,12 @@ export function RoleNotificationInbox({ targetRole }: { targetRole: UserRole }) 
 
       {/* Summary badges */}
       <div className="flex gap-3 flex-wrap">
-        <Badge variant="outline" className="gap-1.5 py-1.5 px-3 border-blue-200 text-blue-600">
+        {targetRole!=='LECTEUR' && <><Badge variant="outline" className="gap-1.5 py-1.5 px-3 border-blue-200 text-blue-600">
           <CircleDot className="size-3.5" />{unreadCount} non lue{unreadCount > 1 ? 's' : ''}
         </Badge>
         <Badge variant="outline" className="gap-1.5 py-1.5 px-3">
           <CheckCheck className="size-3.5" />{readCount} lue{readCount > 1 ? 's' : ''}
-        </Badge>
+        </Badge></>}
         <Badge variant="outline" className="gap-1.5 py-1.5 px-3">
           <Bell className="size-3.5" />{notifications.length} au total
         </Badge>
@@ -172,7 +172,7 @@ export function RoleNotificationInbox({ targetRole }: { targetRole: UserRole }) 
               <Card 
                 key={notif.id} 
                 className={`transition-all cursor-pointer hover:shadow-md ${notif.read ? 'bg-muted/20 border-muted' : 'bg-gradient-to-r from-blue-50/80 to-white border-blue-200 shadow-sm'}`} 
-                onClick={() => markAsRead(notif.id)}
+                onClick={targetRole==='LECTEUR'?undefined:()=>markAsRead(notif.id)}
               >
                 <CardContent className="pt-6">
                   <div className="flex items-start gap-3">
@@ -183,6 +183,7 @@ export function RoleNotificationInbox({ targetRole }: { targetRole: UserRole }) 
                       <div className="flex items-start gap-2">
                         <Image src="/logo-gradeup-mark.png" alt="GradeUp" width={28} height={28} className="size-7 shrink-0 rounded object-cover" />
                         <p className={`text-sm leading-relaxed break-words ${notif.read ? 'text-muted-foreground' : 'text-foreground font-medium'}`}>
+                          {notif.title && <strong className="mb-1 block">{notif.title}</strong>}
                           {notif.message}
                         </p>
                       </div>
@@ -193,7 +194,7 @@ export function RoleNotificationInbox({ targetRole }: { targetRole: UserRole }) 
                       </div>
                     </div>
                     <div className="shrink-0 flex items-center gap-2">
-                      {!notif.read && (
+                      {targetRole!=='LECTEUR' && !notif.read && (
                         <Button 
                           variant="ghost" 
                           size="sm" 

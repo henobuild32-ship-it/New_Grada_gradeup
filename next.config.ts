@@ -28,6 +28,20 @@ const buildLabel =
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  serverExternalPackages: ['tesseract.js'],
+  outputFileTracingIncludes: {
+    '/api/cahier/ocr': [
+      './node_modules/@tesseract.js-data/*/4.0.0_best_int/*.traineddata.gz',
+      './node_modules/tesseract.js/src/**/*',
+      './node_modules/tesseract.js-core/**/*.js',
+    ],
+  },
+  async redirects(){
+    return [{
+      source:'/:path*', has:[{type:'host' as const,value:'gradeup-trho\\.vercel\\.app'}],
+      destination:'https://gradeupcom.vercel.app/:path*', permanent:false,
+    }];
+  },
   reactStrictMode: false,
   // Next.js dev resources (HMR) need the concrete local hosts used by the app.
   allowedDevOrigins: ["127.0.0.1", "localhost"],

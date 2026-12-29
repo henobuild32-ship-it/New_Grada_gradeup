@@ -104,7 +104,7 @@ export default function MeetingRoom() {
 
   // Live meeting chat over a Supabase Realtime broadcast channel (no DB needed).
   useEffect(() => {
-    if (!activeMeetingId || !user) return;
+    if (!activeMeetingId || !user || !supabase) return;
     const channelName = `meeting-chat-${activeMeetingId}`;
     const channel = supabase
       .channel(channelName)
@@ -114,7 +114,7 @@ export default function MeetingRoom() {
       .subscribe();
 
     return () => {
-      supabase.removeChannel(channel);
+      supabase?.removeChannel(channel);
     };
   }, [activeMeetingId, user]);
 
@@ -123,6 +123,7 @@ export default function MeetingRoom() {
   }, [chatMessages]);
 
   const sendChatMessage = async () => {
+    if(!supabase){toast.error('Discussion temporairement indisponible. Utilisez la discussion intégrée à la visioconférence.');return;}
     if (!chatInput.trim() || !activeMeetingId || !user || sendingChat) return;
     setSendingChat(true);
     try {
@@ -133,11 +134,11 @@ export default function MeetingRoom() {
         text: chatInput.trim(),
         ts: Date.now(),
       };
-      // Optimistic local render
+      const channel = supabase.channel(`meeting-chat-${activeMeetingId}`);
+      const status=await channel.send({type:'broadcast',event:'chat',payload});
+      if(status!=='ok')throw new Error('Discussion indisponible.');
       setChatMessages((prev) => [...prev, payload]);
       setChatInput('');
-      const channel = supabase.channel(`meeting-chat-${activeMeetingId}`);
-      await channel.send({ type: 'broadcast', event: 'chat', payload });
     } catch {
       toast.error('Impossible d\'envoyer le message.');
     } finally {

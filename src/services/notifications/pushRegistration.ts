@@ -1,154 +1,98 @@
-export type PushRegistrationResult =
-  | { ok: true }
-  | { ok: false; reason: 'unsupported' | 'permission' | 'configuration' | 'service-worker' | 'subscription' | 'server'; message: string };
-
-const pendingRegistrations = new Map<string, Promise<PushRegistrationResult>>();
-
-function urlBase64ToUint8Array(base64String: string) {
-  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
-  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
-  const rawData = window.atob(base64);
-  const outputArray = new Uint8Array(rawData.length);
-  for (let i = 0; i < rawData.length; ++i) outputArray[i] = rawData.charCodeAt(i);
-  return outputArray;
+const path='/api/notifications/push/subscribe';
+export type PushRegistrationResult = {ok:true} | {ok:false;message:string};
+const pending=new Map<string, Promise<PushRegistrationResult>>();
+let generation=0;
+let confirmed: {userId:string;time:number}|undefined;
+function bytes(key:string) {
+  const base64=key.replace(/-/g,'+').replace(/_/g,'/');
+  return Uint8Array.from(atob(base64+'='.repeat((4-base64.length%4)%4)),c=>c.charCodeAt(0));
 }
-
-function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = window.setTimeout(() => reject(new Error(message)), timeoutMs);
-    promise.then(
-      (value) => {
-        window.clearTimeout(timer);
-        resolve(value);
-      },
-      (error: unknown) => {
-        window.clearTimeout(timer);
-        reject(error);
-      }
-    );
-  });
-}
-
-function waitForActiveRegistration(registration: ServiceWorkerRegistration): Promise<ServiceWorkerRegistration> {
-  if (registration.active) return Promise.resolve(registration);
-  const worker = registration.installing ?? registration.waiting;
-  if (!worker) return Promise.reject(new Error('Le service de notifications ne démarre pas.'));
-
-  return new Promise<ServiceWorkerRegistration>((resolve, reject) => {
-    let timer: number | null = null;
-    let checkState = () => {};
-    const finish = (callback: () => void) => {
-      if (timer !== null) window.clearTimeout(timer);
-      worker.removeEventListener('statechange', checkState);
-      callback();
-    };
-    checkState = () => {
-      if (registration.active || worker.state === 'activated') {
-        finish(() => resolve(registration));
-      } else if (worker.state === 'redundant') {
-        finish(() => reject(new Error('Le service de notifications a été interrompu.')));
-      }
-    };
-    timer = window.setTimeout(() => {
-      finish(() => reject(new Error('Le service de notifications met trop de temps à démarrer.')));
-    }, 8_000);
-    worker.addEventListener('statechange', checkState);
-    checkState();
-  });
-}
-
-async function registerForUser(userId: string): Promise<PushRegistrationResult> {
-  if (
-    typeof window === 'undefined' ||
-    !('Notification' in window) ||
-    !('serviceWorker' in navigator) ||
-    !('PushManager' in window) ||
-    !window.isSecureContext
-  ) {
-    return { ok: false, reason: 'unsupported', message: 'Ce navigateur ne prend pas en charge les notifications push.' };
-  }
-  if (Notification.permission !== 'granted') {
-    return { ok: false, reason: 'permission', message: 'Autorisez les notifications dans la demande du navigateur.' };
-  }
-
-  const publicVapidKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
-  if (!publicVapidKey) {
-    return { ok: false, reason: 'configuration', message: 'La clé Web Push publique n’est pas configurée.' };
-  }
-
+async function timeout<T>(promise:Promise<T>,ms=10000):Promise<T>{
+  let timer:number|undefined;
   try {
-    const workerPath = process.env.NODE_ENV === 'production' ? '/sw.js' : '/dev-sw.js';
-    const registration = await withTimeout(
-      (async () => {
-        const existing = await navigator.serviceWorker.getRegistration('/');
-        const workers = [existing?.active, existing?.waiting, existing?.installing].filter((worker): worker is ServiceWorker => Boolean(worker));
-        const hasExpectedWorker = workers.some((worker) => new URL(worker.scriptURL).pathname === workerPath);
-        if (existing && hasExpectedWorker) return existing;
-        if (existing) await existing.unregister();
-        return navigator.serviceWorker.register(workerPath, { scope: '/', updateViaCache: 'none' });
-      })(),
-      10_000,
-      'Le service de notifications ne répond pas. Rechargez la page et réessayez.'
-    );
-    // Wait for this exact registration only when needed. `serviceWorker.ready`
-    // can resolve against a stale registration and was awaited even when this
-    // worker was already active, making activation unnecessarily slow.
-    const activeRegistration = await waitForActiveRegistration(registration);
-
-    const existingSubscription = await withTimeout(
-      activeRegistration.pushManager.getSubscription(),
-      8_000,
-      'La vérification des notifications a expiré.'
-    );
-    const subscription = existingSubscription ?? await withTimeout(
-      activeRegistration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(publicVapidKey),
-      }),
-      12_000,
-      'La création de l’abonnement push a expiré.'
-    );
-
-    const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 10_000);
-    let response: Response;
-    try {
-      response = await fetch('/api/notifications/push/subscribe', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId, subscription }),
-        signal: controller.signal,
-      });
-    } finally {
-      window.clearTimeout(timeout);
-    }
-    if (!response.ok) {
-      const body = await response.json().catch(() => ({})) as { error?: string };
-      return {
-        ok: false,
-        reason: 'server',
-        message: body.error || `L’enregistrement côté serveur a échoué (HTTP ${response.status}).`,
-      };
-    }
-    return { ok: true };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Impossible de terminer l’activation des notifications.';
-    const reason = message.includes('service') || message.includes('démarrer')
-      ? 'service-worker'
-      : 'subscription';
-    return { ok: false, reason, message };
-  }
+    return await Promise.race([promise,new Promise<never>((_,reject)=>{
+      timer=window.setTimeout(()=>reject(new Error('Le service met trop de temps à répondre. Réessayez.')),ms);
+    })]);
+  } finally {window.clearTimeout(timer);}
 }
 
-/** Inscrit un appareil sans redemander la permission déjà obtenue par le clic utilisateur. */
-export function registerPushNotifications(userId: string): Promise<PushRegistrationResult> {
-  const pending = pendingRegistrations.get(userId);
-  if (pending) return pending;
-
-  const request = registerForUser(userId).finally(() => {
-    pendingRegistrations.delete(userId);
-  });
-  pendingRegistrations.set(userId, request);
+async function api(method:string,body?:object) {
+  const res=await fetch(path,{method,credentials:'include',cache:'no-store',signal:AbortSignal.timeout(method==='PUT'?20000:10000),
+    headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
+  const data=await res.json().catch(()=>null);
+  if(res.status===409 && data?.renew) return data;
+  if(!res.ok || !data || (method!=='GET' && data.success!==true)) throw new Error(data?.error || 'Activation non confirmée par le serveur.');
+  return data;
+}
+export function supportMessage() {
+  if(!window.isSecureContext) return 'Ouvrez GradeUp en HTTPS pour activer les alertes.';
+  if(!('Notification' in window) || !('PushManager' in window) || !('serviceWorker' in navigator)) {
+    return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1)
+      ? 'Dans Safari, utilisez Partager puis Sur l’écran d’accueil. Ouvrez ensuite GradeUp depuis son icône.'
+      : 'Utilisez un navigateur compatible avec les notifications ou installez GradeUp.';
+  }
+  if(Notification.permission==='denied')return 'Autorisez les notifications de GradeUp dans les paramètres du navigateur, puis revenez ici.';
+  return '';
+}
+async function register(userId:string,version:number):Promise<PushRegistrationResult>{
+  try {
+    const problem=supportMessage();
+    if(problem || Notification.permission!=='granted')throw new Error(problem||'Autorisez les notifications du navigateur.');
+    if(!navigator.onLine)throw new Error('La vérification reprendra au retour de la connexion.');
+    const worker=process.env.NODE_ENV==='production'?'/sw.js':'/dev-sw.js';
+    const [config,registration]=await Promise.all([api('GET'),timeout((async()=>{
+      let r=await navigator.serviceWorker.getRegistration('/');
+      if(!r?.active || new URL(r.active.scriptURL).pathname!==worker){
+        r=await navigator.serviceWorker.register(worker,{scope:'/',updateViaCache:'none'});
+        await navigator.serviceWorker.ready;
+      }
+      return r;
+    })())]);
+    if(!config.enabled) throw new Error('Les alertes push sont désactivées dans vos préférences de compte.');
+    const key=bytes(config.publicKey);
+    let sub=await timeout(registration.pushManager.getSubscription());
+    if(sub?.options.applicationServerKey){
+      const current=new Uint8Array(sub.options.applicationServerKey);
+      if(current.length!==key.length || !current.every((v,i)=>v===key[i])) {
+        await timeout(sub.unsubscribe());sub=null;
+      }
+    }
+    for(let attempt=0;attempt<2;attempt++){
+      if(version!==generation)throw new Error('Session terminée.');
+      if(!sub){
+        const subscribing=registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
+        sub=await timeout(subscribing,90000);
+      }
+      if(version!==generation){await sub.unsubscribe();throw new Error('Session terminée.');}
+      const saved=await api('POST',{userId,subscription:sub.toJSON(),publicKey:config.publicKey});
+      if(saved.success && version===generation){confirmed={userId,time:Date.now()};return {ok:true};}
+      await timeout(sub.unsubscribe());sub=null;
+    }
+    throw new Error('Impossible de renouveler cet abonnement.');
+  }catch(e){
+    return {ok:false,message:e instanceof DOMException?'Le navigateur a interrompu l’activation. Vérifiez les autorisations et la connexion.':e instanceof Error?e.message:'Activation interrompue.'};
+  }
+}
+export function registerPushNotifications(userId:string,force=false){
+  if(!force && confirmed?.userId===userId && Date.now()-confirmed.time<300000)return Promise.resolve<PushRegistrationResult>({ok:true});
+  const current=pending.get(userId);
+  if(current)return current;
+  const request=register(userId,generation).finally(()=>pending.delete(userId));
+  pending.set(userId,request);
   return request;
 }
+export async function detachDevice(logout=false) {
+  generation++;
+  confirmed=undefined;
+  const disconnect=async()=>{
+    const reg=await navigator.serviceWorker?.getRegistration('/');
+    if(!reg)return;
+    const alerts=typeof reg.getNotifications==='function'?await reg.getNotifications().catch(()=>[]):[];
+    alerts.forEach(a=>a.close());
+    const sub=await reg.pushManager?.getSubscription();
+    if(sub)await sub.unsubscribe();
+  };
+  const results=await Promise.allSettled([timeout(disconnect(),4000),logout?Promise.resolve():api('DELETE')]);
+  if(!logout && results.some(r=>r.status==='rejected')) throw new Error('Retrait incomplet. Vérifiez la connexion et réessayez.');
+}
+export async function testPush(){await api('PUT');}

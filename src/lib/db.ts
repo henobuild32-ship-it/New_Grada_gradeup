@@ -1,3 +1,4 @@
+import { schedulePush } from '@/services/notifications/schedule'
 import { PrismaClient } from '@prisma/client'
 
 const globalForPrisma = globalThis as unknown as {
@@ -81,9 +82,11 @@ const createClient = () => {
   // "Invalid `prisma.x.findUnique()` invocation".
   return client.$extends({
     query: {
-      async $allOperations({ query, args }) {
+      async $allOperations({ query, args, model, operation }) {
         try {
-          return await query(args);
+          const result = await query(args);
+          if (model === 'Notification' && (operation === 'create' || operation === 'createMany')) schedulePush();
+          return result;
         } catch (err: any) {
           const cause: string =
             err?.cause?.message || err?.cause?.code || err?.cause || '';

@@ -21,14 +21,8 @@ export interface TableSubscriptionOptions {
  * Subscribes the browser to Supabase Realtime `postgres_changes` for a given table.
  * Mirrors the proven pattern used by `subscribeToNotifications` (no custom server needed).
  *
- * The client receives every row change for the table and must filter client-side
- * (multi-tenant safety / RLS), exactly like the notification stream.
- *
- * IMPORTANT (infra): for `postgres_changes` to fire, the table MUST be added to the
- * Supabase Realtime publication, e.g.:
- *   alter publication supabase_realtime add table "Message";
- *   alter publication supabase_realtime add table "Participant";
- * and RLS must allow the anon key to SELECT the table (or RLS must be disabled).
+ * Enable only for tables protected by server-side row-level security.
+ * Never expose a school table to the anonymous client for live updates.
  *
  * Returns an unsubscribe/cleanup function. No-op during SSR or when Supabase is unset.
  */
@@ -40,7 +34,7 @@ export function subscribeToTable({
   onEvent,
 }: TableSubscriptionOptions): () => void {
   if (typeof window === 'undefined') return () => {};
-  if (!isRealtimeEnabled()) return () => {};
+  if (!isRealtimeEnabled() || !supabase) return () => {};
 
   const name =
     channelName ||
@@ -58,7 +52,7 @@ export function subscribeToTable({
     });
 
   return () => {
-    supabase.removeChannel(channel);
+    supabase?.removeChannel(channel);
   };
 }
 

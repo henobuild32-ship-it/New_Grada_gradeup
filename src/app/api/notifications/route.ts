@@ -3,11 +3,13 @@ import { db } from '@/lib/db';
 import { authenticateRequestActive, AuthError } from '@/lib/auth/authenticate';
 import { createNotification } from '@/services/notifications/createNotification';
 import { auditFromRequest } from '@/lib/api/audit';
+import { resumePush } from '@/services/notifications/schedule';
+import { getNotificationPrefs } from '@/services/notifications/preferences';
 import { z } from 'zod';
 
 const createNotificationSchema = z.object({
   schoolId: z.string().trim().min(1),
-  targetRole: z.enum(['ALL', 'STUDENT', 'TEACHER', 'PARENT', 'CAISSIER', 'CLASS', 'USER']).default('ALL'),
+  targetRole: z.enum(['ALL', 'STUDENT', 'TEACHER', 'PARENT', 'CAISSIER', 'LECTEUR', 'CLASS', 'USER']).default('ALL'),
   targetClassId: z.string().trim().optional(),
   targetUserId: z.string().trim().optional(),
   message: z.string().trim().min(1).max(5000),
@@ -23,7 +25,7 @@ const createNotificationSchema = z.object({
 async function getChildrenClassIds(schoolId: string, parentId: string): Promise<string[]> {
   const enrollments = await db.enrolledClass.findMany({
     where: {
-      user: { schoolId, parentId, role: 'STUDENT', deletedAt: null },
+      user: { schoolId, parentId, role: 'STUDENT', active:true, deletedAt: null },
       class: { schoolId, deletedAt: null },
     },
     select: { classId: true },
@@ -40,14 +42,15 @@ export async function GET(request: NextRequest) {
     const targetRole = searchParams.get('targetRole');
     const sinceValue = searchParams.get('since');
 
-    const where: Record<string, unknown> = { schoolId };
+    resumePush();
+    const where: Record<string, unknown> = { schoolId, deletedAt:null };
 
     if (auth.role === 'LECTEUR') {
       // The Reader may consult only notices addressed to Readers, the whole
       // school, or directly to their account. Query parameters cannot widen it.
       where.OR = [
         { userId: auth.userId },
-        { userId: null, targetRole: { in: ['ALL', 'LECTEUR'] } },
+        { userId: null, targetClassId:'', targetRole: { in: ['ALL', 'LECTEUR'] } },
       ];
     } else if (auth.role === 'STUDENT') {
       const enrollments = await db.enrolledClass.findMany({
@@ -91,11 +94,16 @@ export async function GET(request: NextRequest) {
     } else if (auth.role === 'CAISSIER') {
       where.OR = [
         { userId: auth.userId },
-        { targetRole: 'CAISSIER' },
-        { targetRole: 'ALL' },
+        { targetRole: 'CAISSIER', targetClassId:'' },
+        { targetRole: 'ALL', targetClassId:'' },
       ];
-    } else if (targetRole) {
-      where.targetRole = targetRole;
+    } else if (auth.role === 'ADMIN') {
+      where.OR = [
+        {userId:auth.userId},
+        {userId:null,targetClassId:'',targetRole:{in:['ALL','ADMIN']}},
+        ...(sinceValue || searchParams.has('inbox') ? [] : [{senderId:auth.userId}]),
+      ];
+      if(targetRole) where.targetRole=targetRole;
     }
 
     if (auth.role !== 'ADMIN') {
@@ -107,10 +115,16 @@ export async function GET(request: NextRequest) {
       if (!Number.isNaN(since.getTime())) where.createdAt = { gt: since };
     }
 
-    const notifications = await db.notification.findMany({
+    const prefs=await getNotificationPrefs(auth.userId);
+    if (!prefs.inApp || prefs.mutedTypes.includes('*')) where.id={in:[]};
+    else if(prefs.mutedTypes.length) where.type={notIn:prefs.mutedTypes};
+    const rows = await db.notification.findMany({
       where,
+      include:{receipts:{where:{userId:auth.userId},select:{readAt:true}}},
       orderBy: { createdAt: 'desc' },
+      ...(sinceValue? {take:250}:{}),
     });
+    const notifications=rows.map(({receipts,...row})=>({...row,read:row.userId===auth.userId ? row.read : receipts.length>0 || row.senderId===auth.userId}));
 
     if (targetRole === auth.role && ['STUDENT', 'PARENT', 'TEACHER', 'CAISSIER'].includes(auth.role)) {
       return NextResponse.json(notifications);

@@ -1,55 +1,79 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
-import { authenticateRequest, AuthError } from '@/lib/auth/authenticate';
+import { authenticateRequestActive, AuthError } from '@/lib/auth/authenticate';
+import { validSubscription } from '@/services/notifications/pushValidation';
+import { pushConfig, sendDevice } from '@/services/notifications/pushSender';
+import { persistentRateLimit } from '@/lib/api/persistent-rate-limit';
+import { resumePush } from '@/services/notifications/schedule';
 
-export async function POST(request: NextRequest) {
+const cookie='gradeup_push_device';
+function failure(error:unknown) {
+  return error instanceof AuthError ? NextResponse.json({error:error.message},{status:error.status})
+    : NextResponse.json({error:'Impossible de confirmer cet appareil. Réessayez.'},{status:503});
+}
+export async function GET(req: NextRequest) {
   try {
-    // Sécurité : l'utilisateur connecté doit correspondre au userId fourni
-    const auth = await authenticateRequest(request);
-    if (auth.role === 'LECTEUR') return NextResponse.json({ error: 'Le compte Lecteur ne peut pas modifier ses réglages.' }, { status: 403 });
-    const body = await request.json();
-    const { userId, subscription } = body;
-
-    if (!userId || !subscription || !subscription.endpoint) {
-      return NextResponse.json(
-        { error: 'Missing required parameters: userId, subscription' },
-        { status: 400 }
-      );
-    }
-
-    if (userId !== auth.userId && auth.role !== 'ADMIN') {
-      return NextResponse.json(
-        { error: 'Vous ne pouvez enregistrer vos propres abonnements push.' },
-        { status: 403 }
-      );
-    }
-
-    const { endpoint, keys } = subscription;
-    const p256dh = keys?.p256dh || '';
-    const authKey = keys?.auth || '';
-
-    // upsert subscription based on the unique endpoint string
-    const pushSub = await db.pushSubscription.upsert({
-      where: { endpoint },
-      update: {
-        userId,
-        p256dh,
-        auth: authKey,
-      },
-      create: {
-        userId,
-        endpoint,
-        p256dh,
-        auth: authKey,
-      },
+    const auth=await authenticateRequestActive(req);
+    const config=pushConfig();
+    if(!config) return NextResponse.json({error:'Notifications indisponibles. Configuration serveur à vérifier.'},{status:503});
+    const pref=await db.notificationPreference.findUnique({where:{userId:auth.userId},select:{push:true}});
+    resumePush();
+    return NextResponse.json({...config,enabled:pref?.push!==false},{headers:{'Cache-Control':'private, no-store'}});
+  } catch(e) {return failure(e);}
+}
+export async function POST(req: NextRequest) {
+  try {
+    const auth=await authenticateRequestActive(req);
+    const body=await req.json().catch(()=>null);
+    if (body?.userId!==auth.userId || (body.schoolId && body.schoolId!==auth.schoolId))
+      return NextResponse.json({error:'Cet appareil doit être associé à votre propre compte.'},{status:403});
+    const config=pushConfig();
+    if (!config) return NextResponse.json({error:'Notifications temporairement indisponibles.'},{status:503});
+    if (body.publicKey!==config.publicKey) return NextResponse.json({error:'Rechargez GradeUp pour actualiser votre abonnement.'},{status:409});
+    const sub=body.subscription;
+    if(!validSubscription(sub)) return NextResponse.json({error:'Abonnement non valide.'},{status:400});
+    const {endpoint,keys:{auth:key,p256dh}}=sub;
+    const old=req.cookies.get(cookie)?.value;
+    const userId=auth.userId;
+    const device=await db.$transaction(async tx=>{
+      const existing=await tx.pushSubscription.findUnique({where:{endpoint}});
+      if(existing && (existing.userId!==userId || existing.p256dh!==p256dh || existing.auth!==key)) return null;
+      if(old && old!==existing?.id) await tx.pushSubscription.deleteMany({where:{id:old,userId}});
+      if(existing && existing.authVersion!==auth.authVersion)
+        await tx.pushDelivery.deleteMany({where:{subscriptionId:existing.id}});
+      const data={authVersion:auth.authVersion??0,deletedAt:null};
+      if(!existing && await tx.pushSubscription.count({where:{userId}})>=20)
+        throw new AuthError('Limite d’appareils atteinte. Retirez un ancien appareil.',429);
+      return existing ? tx.pushSubscription.update({where:{id:existing.id},data})
+        : tx.pushSubscription.create({data:{userId,endpoint,p256dh,auth:key,...data}});
     });
-
-    return NextResponse.json({ success: true, subscription: pushSub });
-  } catch (err: any) {
-    if (err instanceof AuthError) {
-      return NextResponse.json({ error: err.message }, { status: err.status });
-    }
-    console.error('[PushSubscribeAPI] Error storing browser push subscription:', err);
-    return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
-  }
+    if(!device) return NextResponse.json({error:'Renouvelez cet abonnement sur cet appareil.',renew:true},{status:409});
+    const response=NextResponse.json({success:true});
+    response.cookies.set(cookie,device.id,{httpOnly:true,sameSite:'lax',secure:req.nextUrl.protocol==='https:',path:'/',maxAge:31536000});
+    resumePush();
+    return response;
+  } catch(e) {return failure(e);}
+}
+export async function DELETE(req: NextRequest) {
+  try {
+    const auth=await authenticateRequestActive(req);
+    const id=req.cookies.get(cookie)?.value;
+    if(id) await db.pushSubscription.deleteMany({where:{id,userId:auth.userId}});
+    const response=NextResponse.json({success:true});
+    response.cookies.delete(cookie);
+    return response;
+  } catch(e) {return failure(e);}
+}
+export async function PUT(req: NextRequest) {
+  try {
+    const auth=await authenticateRequestActive(req);
+    const id=req.cookies.get(cookie)?.value;
+    const device=id && await db.pushSubscription.findFirst({where:{id,userId:auth.userId,authVersion:auth.authVersion??0,deletedAt:null}});
+    if(!device) return NextResponse.json({error:'Activez les notifications sur cet appareil.'},{status:409});
+    const limit=await persistentRateLimit('push-test:'+auth.userId, 4, 60000);
+    if(!limit.ok) return NextResponse.json({error:'Patientez une minute avant de refaire un test.'},{status:429});
+    const result=await sendDevice(device,'gradeup-test',true);
+    if(result==='expired') await db.pushSubscription.deleteMany({where:{id:device.id,userId:auth.userId}});
+    return result==='sent' ? NextResponse.json({success:true}) : NextResponse.json({error:'Envoi refusé ou indisponible. Réessayez l’activation.'},{status:503});
+  } catch(e) {return failure(e);}
 }

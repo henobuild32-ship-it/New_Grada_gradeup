@@ -1,3 +1,4 @@
+import {appUrl as getGradeUpUrl} from '@/lib/app-url';
 import type { Metadata, Viewport } from "next";
 import { ThemeProvider } from "@/components/gradeup/theme-provider";
 import "./globals.css";
@@ -28,7 +29,7 @@ export const metadata: Metadata = {
   title: "GradeUp – Plateforme Scolaire Intelligente",
   description: "GradeUp est une plateforme intelligente pour gérer votre école, suivre les performances, gérer les paiements et utiliser l'IA Gradie.",
   keywords: ["GradeUp", "école", "school management", "Axion Labs Technologies"],
-  metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL || 'https://gradeup-trho.vercel.app'),
+  metadataBase: new URL(getGradeUpUrl()),
   openGraph: {
     type: 'website',
     locale: 'fr_FR',

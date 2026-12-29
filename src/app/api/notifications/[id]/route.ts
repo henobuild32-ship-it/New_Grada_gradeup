@@ -1,25 +1,26 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
-import { authenticateRequest, AuthError, type AuthUser } from '@/lib/auth/authenticate';
+import { authenticateRequestActive, AuthError, type AuthUser } from '@/lib/auth/authenticate';
 
 type NotificationAccessShape = {
   id: string;
   schoolId: string;
   userId: string | null;
+  senderId: string;
   targetRole: string;
   targetClassId: string;
 };
 
 async function isClassRecipient(auth: AuthUser, targetClassId: string): Promise<boolean> {
   if (!targetClassId) return false;
-  if (auth.role === 'ADMIN') return true;
+  if (auth.role === 'ADMIN') return false;
 
   if (auth.role === 'STUDENT') {
     const enrollment = await db.enrolledClass.findFirst({
       where: {
         userId: auth.userId,
         classId: targetClassId,
-        class: { schoolId: auth.schoolId },
+        class: { schoolId: auth.schoolId,deletedAt:null },
       },
       select: { id: true },
     });
@@ -53,10 +54,10 @@ async function isClassRecipient(auth: AuthUser, targetClassId: string): Promise<
     const childEnrollment = await db.enrolledClass.findFirst({
       where: {
         classId: targetClassId,
-        class: { schoolId: auth.schoolId },
+        class: { schoolId: auth.schoolId,deletedAt:null },
         user: {
           schoolId: auth.schoolId,
-          parentId: auth.userId,
+          parentId: auth.userId,role:'STUDENT',active:true,deletedAt:null,
         },
       },
       select: { id: true },
@@ -69,13 +70,12 @@ async function isClassRecipient(auth: AuthUser, targetClassId: string): Promise<
 
 async function canAccessNotification(auth: AuthUser, notif: NotificationAccessShape): Promise<boolean> {
   if (notif.schoolId !== auth.schoolId) return false;
-  if (auth.role === 'ADMIN') return true;
-  if (notif.userId && notif.userId === auth.userId) return true;
+  if (notif.userId) return notif.userId===auth.userId || (auth.role==='ADMIN' && notif.senderId===auth.userId);
+  if (auth.role === 'ADMIN' && notif.senderId===auth.userId) return true;
+  if (notif.targetClassId) return (notif.targetRole==='CLASS' || notif.targetRole===auth.role) && isClassRecipient(auth,notif.targetClassId);
   if (notif.targetRole === 'ALL') return true;
   if (notif.targetRole === auth.role) return true;
-  if (notif.targetRole === 'CLASS') {
-    return isClassRecipient(auth, notif.targetClassId);
-  }
+
   return false;
 }
 
@@ -84,7 +84,7 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const auth = await authenticateRequest(request);
+    const auth = await authenticateRequestActive(request);
     const { id } = await params;
 
     const notification = await db.notification.findUnique({
@@ -130,7 +130,7 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const auth = await authenticateRequest(request);
+    const auth = await authenticateRequestActive(request);
     if (auth.role === 'LECTEUR') {
       return NextResponse.json({ error: 'Le Lecteur peut uniquement envoyer des messages à l’administrateur.' }, { status: 403 });
     }
@@ -146,6 +146,7 @@ export async function PUT(
         userId: true,
         targetRole: true,
         targetClassId: true,
+        senderId: true,
       },
     });
     if (!existing) {
@@ -164,10 +165,19 @@ export async function PUT(
       );
     }
 
+    if (read !== undefined && typeof read!=='boolean') return NextResponse.json({error:'Statut invalide.'},{status:400});
+    if ((message!==undefined || targetRole!==undefined) && existing.senderId!==auth.userId)
+      return NextResponse.json({error:'Vous ne pouvez modifier que vos propres envois.'},{status:403});
+    if (existing.userId!==auth.userId && read!==undefined) {
+      const ids={notificationId:id,userId:auth.userId};
+      if (read) await db.notificationReceipt.upsert({where:{notificationId_userId:ids},create:ids,update:{}});
+      else await db.notificationReceipt.deleteMany({where:ids});
+      if (message===undefined && targetRole===undefined) return NextResponse.json({notification:{...existing,read}});
+    }
     const notification = await db.notification.update({
       where: { id },
       data: {
-        ...(read !== undefined && { read: Boolean(read) }),
+        ...(existing.userId===auth.userId && read !== undefined && { read: Boolean(read) }),
         ...(message !== undefined && { message }),
         ...(targetRole !== undefined && { targetRole }),
       },
@@ -188,7 +198,7 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const auth = await authenticateRequest(request);
+    const auth = await authenticateRequestActive(request);
     if (auth.role !== 'ADMIN') {
       return NextResponse.json({ error: 'Accès non autorisé' }, { status: 403 });
     }
@@ -201,7 +211,7 @@ export async function DELETE(
     }
 
     // Multi-tenant : un admin ne supprime que des notifications de sa propre école
-    if (existing.schoolId !== auth.schoolId) {
+    if (existing.schoolId !== auth.schoolId || (existing.senderId !== auth.userId && existing.userId !== auth.userId)) {
       return NextResponse.json({ error: 'Accès non autorisé' }, { status: 403 });
     }
 

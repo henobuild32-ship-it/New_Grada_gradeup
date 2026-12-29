@@ -1,3 +1,4 @@
+import {appUrl as getGradeUpUrl} from '@/lib/app-url';
 import { Prisma } from '@prisma/client';
 import { db } from '@/lib/db';
 import { sendEmail } from '@/lib/email';
@@ -74,7 +75,7 @@ export async function createAndSendOtp(
   const safeSchoolName = schoolName.replace(/[&<>"']/g, (char) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   })[char] ?? char);
-  const appUrl = (process.env.NEXT_PUBLIC_APP_URL || 'https://gradeupcom.vercel.app').replace(/\/+$/, '');
+  const appUrl = getGradeUpUrl().replace(/\/+$/, '');
   const logoUrl = `${appUrl}/logo-gradeup.png`;
 
   const html = `

@@ -65,7 +65,9 @@ export async function authenticateRequest(req: NextRequest): Promise<AuthUser> {
     const path = new URL(req.url).pathname;
     const isReadOnly = req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS';
     const mayContactAdmin = req.method === 'POST' && (path === '/api/reader/messages' || path === '/api/upload/message');
-    if (!isReadOnly && !mayContactAdmin) {
+    // This exception changes the current device only, never a school record.
+    const ownDevice = path === '/api/notifications/push/subscribe' && ['POST','DELETE','PUT'].includes(req.method);
+    if (!isReadOnly && !mayContactAdmin && !ownDevice) {
       throw new AuthError('Le Lecteur ne peut pas modifier les données. Il peut uniquement écrire à l’administrateur.', 403);
     }
   }
@@ -88,9 +90,10 @@ export async function authenticateRequestActive(req: NextRequest): Promise<AuthU
   if (auth.role === 'LECTEUR' || auth.role === 'CAISSIER') return auth;
   const user = await db.user.findUnique({
     where: { id: auth.userId },
-    select: { id: true, active: true, authVersion: true, deletedAt: true },
+    select: { id: true, active: true, authVersion: true, deletedAt: true, schoolId: true, role: true },
   });
   if (!user || !user.active || user.deletedAt) throw new AuthError('Compte désactivé ou supprimé. Veuillez contacter l’administrateur.', 403);
+  if (user.schoolId !== auth.schoolId || user.role !== auth.role) throw new AuthError('Session invalide.',401);
   if ((auth.authVersion ?? 0) !== (user.authVersion ?? 0)) throw new AuthError('Session révoquée. Veuillez vous reconnecter.', 401);
   return auth;
 }

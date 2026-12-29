@@ -178,6 +178,7 @@ model User {
   notifications                  Notification[]            @relation("UserNotifications")
   payments                       Payment[]
   pushSubscriptions              PushSubscription[]
+  notificationReceipts           NotificationReceipt[]
   memories                       AiMemory[]
   searchHistory                  AiSearchHistory[]
   favoris                        Favori[]
@@ -619,6 +620,9 @@ model Notification {
   school School @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   user   User?  @relation("UserNotifications", fields: [userId], references: [id], onDelete: Cascade)
 
+  deliveries PushDelivery[]
+  receipts NotificationReceipt[]
+
   @@index([schoolId, userId, read])
   @@index([schoolId, targetRole, targetClassId])
 }
@@ -735,7 +739,32 @@ model Recording {
   @@index([meetingId])
 }
 
+model NotificationReceipt {
+  notificationId String
+  userId String
+  readAt DateTime @default(now()) @db.Timestamptz(3)
+  notification Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@id([notificationId, userId])
+  @@index([userId])
+}
+
+model PushDelivery {
+  notificationId String
+  subscriptionId String
+  attempts Int @default(0)
+  nextAt DateTime @default(now()) @db.Timestamptz(3)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  notification Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  subscription PushSubscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  @@id([notificationId, subscriptionId])
+  @@index([nextAt])
+  @@index([subscriptionId])
+}
+
 model PushSubscription {
+  authVersion Int?
+  deliveries PushDelivery[]
   id        String    @id @default(cuid())
   userId    String
   endpoint  String    @unique

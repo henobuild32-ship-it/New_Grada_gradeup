@@ -47,6 +47,7 @@ const AdminAi = dynamic(() => import('@/components/gradeup/admin-ai'), { ssr: fa
 const TuitionTracking = dynamic(() => import('@/components/gradeup/tuition-tracking'), { ssr: false, loading: () => <PageSkeleton /> });
 const CashierCaisse = dynamic(() => import('@/components/gradeup/cashier-caisse'), { ssr: false, loading: () => <PageSkeleton /> });
 const CashierNotifications = dynamic(() => import('@/components/gradeup/cashier-notifications'), { ssr: false, loading: () => <PageSkeleton /> });
+const ReaderInbox = dynamic(() => import('@/components/gradeup/parent-notifications').then(m=>m.RoleNotificationInbox),{ssr:false,loading:()=> <PageSkeleton />});
 const ReaderDashboard = dynamic(() => import('@/components/gradeup/reader-dashboard'), { ssr: false, loading: () => <PageSkeleton /> });
 const ReaderAudit = dynamic(() => import('@/components/gradeup/reader-audit'), { ssr: false, loading: () => <PageSkeleton /> });
 const EndOfYear = dynamic(() => import('@/components/gradeup/end-of-year'), { ssr: false, loading: () => <PageSkeleton /> });
@@ -154,6 +155,7 @@ function PageRouter({ page }: { page: PageView }) {
   if (page === 'admin-tuition') return user?.role === 'LECTEUR' ? <ReaderModuleView mode="tuition" /> : <TuitionTracking />;
   if (page === 'caisse') return <CashierCaisse />;
   if (page === 'caisse-notifications') return <CashierNotifications />;
+  if (page === 'reader-notifications' && user?.role==='LECTEUR') return <ReaderInbox targetRole="LECTEUR" />;
   if (page === 'reader-dashboard') return <ReaderDashboard />;
   if (page === 'reader-audit') return <ReaderAudit />;
   if (page === 'reader-messages') return <ReaderMessages />;

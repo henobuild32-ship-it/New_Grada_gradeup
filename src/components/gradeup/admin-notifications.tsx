@@ -62,6 +62,7 @@ const targetLabels: Record<string, string> = {
   STUDENT: 'Tous les élèves',
   TEACHER: 'Professeurs',
   PARENT: 'Parents',
+  LECTEUR: 'Lecteurs',
   CAISSIER: 'Équipe de caisse',
   CLASS: 'Une classe spécifique',
   USER: 'Un utilisateur précis',
@@ -72,6 +73,7 @@ const targetIcons: Record<string, typeof Users> = {
   STUDENT: UserCheck,
   TEACHER: GraduationCap,
   PARENT: Users,
+  LECTEUR: Users,
   CAISSIER: DollarSign,
   CLASS: Users,
   USER: UserCheck,
@@ -82,6 +84,7 @@ const targetColors: Record<string, string> = {
   STUDENT: 'bg-blue-100 text-blue-700 border-blue-200',
   TEACHER: 'bg-emerald-100 text-emerald-700 border-emerald-200',
   PARENT: 'bg-purple-100 text-purple-700 border-purple-200',
+  LECTEUR: 'bg-blue-100 text-blue-700 border-blue-200',
   CAISSIER: 'bg-emerald-100 text-emerald-700 border-emerald-200',
   CLASS: 'bg-amber-100 text-amber-700 border-amber-200',
   USER: 'bg-indigo-100 text-indigo-700 border-indigo-200',
@@ -92,6 +95,7 @@ const targetBgColors: Record<string, string> = {
   STUDENT: 'bg-blue-100 text-blue-600',
   TEACHER: 'bg-emerald-100 text-emerald-600',
   PARENT: 'bg-purple-100 text-purple-600',
+  LECTEUR: 'bg-blue-100 text-blue-600',
   CAISSIER: 'bg-emerald-100 text-emerald-600',
   CLASS: 'bg-amber-100 text-amber-600',
   USER: 'bg-indigo-100 text-indigo-600',
@@ -267,6 +271,7 @@ export default function AdminNotifications() {
                   <SelectItem value="STUDENT">Tous les élèves</SelectItem>
                   <SelectItem value="TEACHER">Professeurs</SelectItem>
                   <SelectItem value="PARENT">Parents</SelectItem>
+                  <SelectItem value="LECTEUR">Lecteurs</SelectItem>
                   <SelectItem value="CAISSIER">Équipe de caisse</SelectItem>
                   <SelectItem value="CLASS">Une classe spécifique</SelectItem>
                   <SelectItem value="USER">Un utilisateur précis</SelectItem>

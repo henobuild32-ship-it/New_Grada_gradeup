@@ -1,76 +1,33 @@
 import webpush from 'web-push';
-import { db } from '@/lib/db';
+import { validSubscription } from './pushValidation';
 
-const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY || '';
-const privateKey = process.env.VAPID_PRIVATE_KEY || '';
-
-if (publicKey && privateKey) {
-  webpush.setVapidDetails(
-    process.env.VAPID_SUBJECT || 'mailto:admin@example.com',
-    publicKey,
-    privateKey
-  );
-} else {
-  console.warn('[PushSender] Warning: VAPID security keys are not loaded inside environment variables.');
+const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY?.trim();
+const privateKey = process.env.VAPID_PRIVATE_KEY?.trim();
+const subject = process.env.VAPID_SUBJECT?.trim() || 'mailto:gradeupgradeup6@gmail.com';
+export function pushConfig() {
+  if (!publicKey || !privateKey) return null;
+  try {
+    webpush.setVapidDetails(subject, publicKey, privateKey);
+    return { publicKey };
+  } catch { return null; }
 }
 
-/**
- * Sends a background Web Push notification to all active devices of a given user.
- * Automatically handles cleaning up expired browser push subscriptions (returns 410/404).
- */
-export async function sendPushNotification(
-  userId: string,
-  payload: { title: string; body: string; icon?: string; url?: string }
-) {
-  if (!publicKey || !privateKey) {
-    console.warn('[PushSender] Skip push: VAPID public/private key pairs are not loaded.');
-    return;
-  }
-
+type Device = { endpoint: string; auth: string; p256dh: string };
+export async function sendDevice(device: Device, tag: string, test = false) {
+  if (!pushConfig()) return 'retry';
+  const subscription = {endpoint: device.endpoint, keys:{auth:device.auth,p256dh:device.p256dh}};
+  if (!validSubscription(subscription)) return 'expired';
+  // Sensitive content is displayed only after opening an authenticated session.
+  const payload = JSON.stringify({
+    title: 'GradeUp', tag, icon: '/logo-gradeup-mark.png', badge: '/logo-gradeup-mark.png',
+    body: test ? 'Les notifications fonctionnent sur cet appareil.' : 'Vous avez une nouvelle notification. Ouvrez GradeUp pour la consulter.',
+    data: {url:'/app'},
+  });
   try {
-    // 1. Fetch active push subscriptions for this profile
-    const subscriptions = await db.pushSubscription.findMany({
-      where: { userId },
-    });
-
-    if (subscriptions.length === 0) return;
-
-    // 2. Prepare payload JSON structure (parsed by sw.ts)
-    const pushPayload = JSON.stringify({
-      title: payload.title,
-      body: payload.body,
-      icon: payload.icon || '/logo-gradeup-mark.png',
-      data: {
-        url: payload.url || '/',
-      },
-    });
-
-    // 3. Dispatch to all devices in parallel
-    const sendPromises = subscriptions.map(async (sub) => {
-      try {
-        await webpush.sendNotification(
-          {
-            endpoint: sub.endpoint,
-            keys: {
-              p256dh: sub.p256dh,
-              auth: sub.auth,
-            },
-          },
-          pushPayload
-        );
-      } catch (error: any) {
-        // Prune database if the browser subscription is no longer valid (e.g. Chrome/iOS token expired)
-        if (error.statusCode === 410 || error.statusCode === 404) {
-          console.log(`[PushSender] Garbage-collecting expired token (${sub.id}) for user: ${userId}`);
-          await db.pushSubscription.delete({ where: { id: sub.id } }).catch(() => { });
-        } else {
-          console.error('[PushSender] Error dispatching to browser device:', error);
-        }
-      }
-    });
-
-    await Promise.all(sendPromises);
+    await webpush.sendNotification(subscription, payload, { TTL: test ? 60 : 3600, timeout: 12000 });
+    return 'sent';
   } catch (error) {
-    console.error('[PushSender] Exception occurred during push notification run:', error);
+    const status = (error as {statusCode?:number}).statusCode;
+    return status === 404 || status === 410 ? 'expired' : 'retry';
   }
 }

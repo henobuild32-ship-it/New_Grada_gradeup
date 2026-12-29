@@ -1,149 +1,85 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { useAppStore } from '@/lib/store';
-import { Button } from '@/components/ui/button';
-import { Bell, ShieldCheck, Sparkles } from 'lucide-react';
-import { registerPushNotifications } from '@/services/notifications/pushRegistration';
-import { toast } from 'sonner';
+import {useState,useEffect,useCallback,useRef} from 'react';
+import {useAppStore} from '@/lib/store';
+import {Button} from '@/components/ui/button';
+import {Bell} from 'lucide-react';
+import {registerPushNotifications,detachDevice,testPush,supportMessage} from '@/services/notifications/pushRegistration';
 
-export default function NotificationPermissionBanner() {
-  const { user } = useAppStore();
-  const [showBanner, setShowBanner] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [pushError, setPushError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!user || typeof window === 'undefined') return;
-
-    if (!('Notification' in window) || !('serviceWorker' in navigator)) {
-      setShowBanner(false);
-      return;
-    }
-
-    // L'autorisation navigateur est persistante : une permission déjà accordée
-    // ne doit jamais faire réapparaître la demande d'activation à la navigation.
-    if (Notification.permission === 'granted' || Notification.permission === 'denied') {
-      setShowBanner(false);
-      return;
-    }
-
-    let dismissed = false;
-    try {
-      dismissed = sessionStorage.getItem(`gradeup-notifications-dismissed:${user.id}`) === '1';
-    } catch {
-      // Le stockage privé peut être bloqué : le bouton reste utilisable.
-    }
-    setShowBanner(!dismissed);
-  }, [user?.id]);
-
-  const handleEnable = async () => {
-    if (!user || loading) return;
-    setLoading(true);
-    try {
-      if (!('Notification' in window)) {
-        toast.error('Notifications indisponibles', { description: 'Ce navigateur ne prend pas en charge les notifications.' });
-        return;
-      }
-      if (Notification.permission === 'denied') {
-        toast.error('Notifications bloquées par le navigateur', {
-          description: 'Autorisez GradeUp dans les paramètres du navigateur, puis réessayez.',
-        });
-        setShowBanner(false);
-        return;
-      }
-
-      const permission = Notification.permission === 'granted'
-        ? 'granted'
-        : await Notification.requestPermission();
-      if (permission !== 'granted') {
-        if (permission === 'denied') setShowBanner(false);
-        toast.info('Autorisation non accordée', { description: 'Vous pourrez réessayer depuis les paramètres du navigateur.' });
-        return;
-      }
-
-      const result = await registerPushNotifications(user.id);
-      if (result.ok) {
-        setShowBanner(false);
-        setPushError(null);
-        try {
-          sessionStorage.removeItem(`gradeup-notifications-dismissed:${user.id}`);
-        } catch {
-          // La permission navigateur reste la source de vérité.
-        }
-        toast.success('Notifications activées', {
-          description: 'Cet appareil recevra les alertes GradeUp.',
-        });
-      } else {
-        setShowBanner(true);
-        setPushError(result.message);
-        toast.error('Activation incomplète', { description: result.message });
-      }
-    } catch {
-      toast.error('Activation impossible', { description: 'Vérifiez la connexion et réessayez.' });
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleDismiss = () => {
-    if (user) {
+export default function NotificationPermissionBanner({inbox=false}:{inbox?:boolean}) {
+  const id=useAppStore(s=>s.user?.id);
+  const [state,setState]=useState<'hidden'|'ready'|'active'|'blocked'|'busy'>('hidden');
+  const [note,setNote]=useState('');
+  const operating=useRef(false);
+  const disabled='gradeup-push-off:'+id;
+  const dismissed='gradeup-notifications-dismissed:'+id;
+  const check=useCallback(async(interactive=false)=>{
+    if(!id || operating.current)return;
+    const error=supportMessage();
+    if(error){setState(inbox?'blocked':'hidden');setNote(error);return;}
+    if(!interactive){
       try {
-        sessionStorage.setItem(`gradeup-notifications-dismissed:${user.id}`, '1');
-      } catch {
-        // Le masquage reste effectif jusqu'au prochain montage.
-      }
+        if(localStorage.getItem(disabled)){
+          setState(inbox?'ready':'hidden');setNote('Alertes désactivées sur cet appareil.');return;
+        }
+        if(!inbox && Notification.permission!=='granted' && sessionStorage.getItem(dismissed)){setState('hidden');return;}
+      } catch {}
+      if(Notification.permission!=='granted'){setState('ready');return;}
+      if(!navigator.onLine && !inbox){setState('hidden');return;}
     }
-    setShowBanner(false);
-  };
-
-  if (!showBanner) return null;
-
-  const isDenied = typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'denied';
-
-  return (
-    <div className="mb-4 rounded-2xl bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-700 p-4 text-white shadow-xl shadow-blue-500/20 border border-blue-400/30 animate-fade-in relative overflow-hidden">
-      <div className="absolute inset-0 bg-[url('data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iNDAiIGhlaWdodD0iNDAiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI+PGNpcmNsZSBjeD0iMiIgY3k9IjIiIHI9IjEiIGZpbGw9InJnYmEoMjU1LDI1NSwyNTUsMC4wOCkiLz48L3N2Zz4=')] opacity-50 pointer-events-none" />
-      <div className="relative z-10 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-        <div className="flex items-start gap-3">
-          <div className="p-2.5 rounded-xl bg-white/20 backdrop-blur-md shrink-0 mt-0.5 sm:mt-0">
-            <Bell className="w-5 h-5 text-white animate-bounce" />
-          </div>
-          <div>
-            <h4 className="text-sm font-bold flex items-center gap-1.5">
-              <span>{isDenied ? 'Notifications bloquées' : 'Activez les notifications en temps réel'}</span>
-              {!isDenied && <Sparkles className="w-4 h-4 text-amber-300" />}
-            </h4>
-            <p className="text-xs text-blue-100 mt-0.5 leading-relaxed">
-              {isDenied
-                ? 'Les notifications sont bloquées. Activez-les dans les paramètres de votre navigateur pour recevoir les alertes.'
-                : pushError || 'Ne manquez plus les nouveaux cours, devoirs, notes, absences et messages importants.'}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0 self-end sm:self-center w-full sm:w-auto">
-          <Button
-            onClick={handleDismiss}
-            variant="ghost"
-            size="sm"
-            className="text-xs text-blue-100 hover:text-white hover:bg-white/10"
-          >
-            {isDenied ? 'Fermer' : 'Plus tard'}
-          </Button>
-          {!isDenied && (
-            <Button
-              onClick={handleEnable}
-              disabled={loading}
-              size="sm"
-              className="bg-white text-blue-700 hover:bg-blue-50 font-bold text-xs shadow-md"
-            >
-              <ShieldCheck className="w-4 h-4 mr-1.5 text-blue-600" />
-              {loading ? 'Activation…' : 'Activer maintenant'}
-            </Button>
-          )}
-        </div>
-      </div>
+    operating.current=true;
+    setState(interactive || inbox?'busy':'hidden');setNote('');
+    try{
+      if(Notification.permission!=='granted' && await Notification.requestPermission()!=='granted'){
+        const message=supportMessage();
+        setState(message?'blocked':'ready');setNote(message||'Autorisation non accordée.');return;
+      }
+      const waiting=window.setTimeout(()=>setNote('Le navigateur prépare votre abonnement. Vous pouvez continuer à utiliser GradeUp.'),5000);
+      const result=await registerPushNotifications(id,interactive).finally(()=>window.clearTimeout(waiting));
+      setNote('');
+      if(!result.ok){
+        let hidden=false;
+        try {hidden=sessionStorage.getItem(dismissed)==='1';}catch{}
+        setState(!inbox && !interactive && hidden?'hidden':'ready');setNote(result.message);return;
+      }
+      try {localStorage.removeItem(disabled);sessionStorage.removeItem(dismissed);}catch{}
+      setState(inbox || interactive?'active':'hidden');
+    } catch {setState('ready');setNote('Activation interrompue. Réessayez.');}
+    finally{operating.current=false;}
+  },[id,inbox,disabled,dismissed]);
+  useEffect(()=>{
+    const resume=()=>{if(!document.hidden)void check();};
+    resume(); window.addEventListener('online',resume);
+    document.addEventListener('visibilitychange',resume);
+    return ()=>{window.removeEventListener('online',resume);document.removeEventListener('visibilitychange',resume);};
+  },[check]);
+  async function manage(remove:boolean){
+    if(operating.current)return;
+    operating.current=true;setState('busy');setNote('');
+    try{
+      if(remove){
+        localStorage.setItem(disabled,'1');
+        await detachDevice();
+        setState('ready');setNote('Alertes désactivées sur cet appareil.');
+      }else{
+        await testPush();setState('active');
+        setNote('Test envoyé. Vérifiez la réception sur cet appareil.');
+      }
+    }catch(e){setState(remove?'ready':'active');setNote(e instanceof Error?e.message:'Réessayez.');}
+    finally{operating.current=false;}
+  }
+  if(state==='hidden')return null;
+  return <section aria-label="Notifications sur cet appareil" className="mb-4 flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-2xl border border-blue-200 bg-blue-50 p-4 text-blue-950 dark:border-blue-900 dark:bg-blue-950 dark:text-blue-50">
+    <div className="min-w-0 flex-1 basis-52">
+      <h3 className="flex items-center gap-2 text-sm font-semibold"><Bell className="size-4 shrink-0"/>{state==='active'?'Notifications activées':state==='busy'?'Vérification en cours…':'Notifications sur cet appareil'}</h3>
+      <p role="status" className="mt-1 break-words text-xs leading-5">{note || (state==='active'?'Vous pouvez vérifier la réception avec une alerte de test.':'Recevez les alertes de votre école même quand GradeUp est fermé.')}</p>
     </div>
-  );
+    <div className="flex max-w-full flex-wrap gap-2">
+      {state==='ready' && <Button size="sm" onClick={()=>void check(true)}>{note?'Réessayer':'Activer maintenant'}</Button>}
+      {state==='blocked' && <Button size="sm" onClick={()=>void check()}>Vérifier</Button>}
+      {state==='active' && <Button size="sm" onClick={()=>void manage(false)}>Envoyer un test</Button>}
+      {inbox && state==='active' && <Button size="sm" variant="ghost" onClick={()=>void manage(true)}>Désactiver</Button>}
+      {!inbox && state!=='busy' && <Button size="sm" variant="ghost" onClick={()=>{try{sessionStorage.setItem(dismissed,'1');}catch{}setState('hidden');}}>{state==='active'?'Fermer':'Plus tard'}</Button>}
+    </div>
+  </section>;
 }

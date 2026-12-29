@@ -102,7 +102,7 @@ export default function EndOfYear() {
   const [progression, setProgression] = useState<Progression | null>(null);
   const [closeDialog, setCloseDialog] = useState(false);
   const [closing, setClosing] = useState(false);
-  const channelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
+  const channelRef = useRef<ReturnType<NonNullable<typeof supabase>['channel']> | null>(null);
 
   const isTeacher = user?.role === 'TEACHER';
   const isAdmin = user?.role === 'ADMIN';
@@ -167,6 +167,10 @@ export default function EndOfYear() {
   // Temps réel : rafraîchit automatiquement quand une clôture est diffusée.
   useEffect(() => {
     if (!schoolId || !isAdmin) return;
+    if (!supabase) {
+      const id=window.setInterval(()=>{if(!document.hidden && navigator.onLine){void fetchGlobal();void fetchProgression();}},30000);
+      return ()=>window.clearInterval(id);
+    }
     const channel = supabase
       .channel(`school-year-${schoolId}`)
       .on('broadcast', { event: 'year-closed' }, () => {
@@ -176,7 +180,7 @@ export default function EndOfYear() {
       .subscribe();
     channelRef.current = channel;
     return () => {
-      supabase.removeChannel(channel);
+      supabase?.removeChannel(channel);
       channelRef.current = null;
     };
   }, [schoolId, isAdmin, fetchGlobal, fetchProgression]);

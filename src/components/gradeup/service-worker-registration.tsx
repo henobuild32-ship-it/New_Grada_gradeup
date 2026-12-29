@@ -128,6 +128,39 @@ export default function ServiceWorkerRegistration() {
       .then((reg) => {
         if (disposed) return;
         registration = reg;
+        // The first visit may precede worker activation. Keep a session-free shell
+        // plus same-origin versioned scripts and styles already used by this app.
+        void navigator.serviceWorker.ready.then(async()=>{
+          if(disposed || !navigator.onLine || !('caches' in window) || window.location.pathname!=='/app')return;
+          const assets=performance.getEntriesByType('resource').map(r=>new URL(r.name))
+            .filter(u=>u.origin===location.origin && u.pathname.startsWith('/_next/static/') && /\.(js|css)$/.test(u.pathname));
+          const shell=await caches.open('gradeup-shell');
+          const cached=await shell.match('/app');
+          if(cached && cached.headers.get('x-gradeup-build')===process.env.NEXT_PUBLIC_BUILD_VERSION)return;
+          const html=await fetch('/app',{credentials:'omit',cache:'no-store',headers:{Accept:'text/html'}});
+          if(!html.ok || html.redirected || !html.headers.get('Content-Type')?.includes('text/html'))return;
+          const doc=new DOMParser().parseFromString(await html.clone().text(),'text/html');
+          for(const tag of doc.querySelectorAll('script[src],link[rel=stylesheet]')){
+            const src=tag.getAttribute('src') || tag.getAttribute('href');
+            if(!src)continue;
+            const u=new URL(src,location.origin);
+            if(u.origin===location.origin && u.pathname.startsWith('/_next/static/'))assets.push(u);
+          }
+          const urls=[...new Set(assets.map(u=>u.href))];
+          const scripts=await caches.open('gradeup-scripts');
+          const styles=await caches.open('gradeup-assets-cache');
+          async function fill(){
+            while(urls.length){
+              const url=urls.pop()!;
+              const cache=new URL(url).pathname.endsWith('.css')?styles:scripts;
+              if(!await cache.match(url))await cache.add(url);
+            }
+          }
+          await Promise.all([fill(),fill(),fill()]);
+          await shell.put('/app',new Response(await html.text(),{headers:{
+            'content-type':'text/html; charset=utf-8','x-gradeup-build':process.env.NEXT_PUBLIC_BUILD_VERSION||'dev'
+          }}));
+        }).catch(()=>undefined);
         checkForUpdate();
         intervalId = window.setInterval(checkForUpdate, UPDATE_CHECK_INTERVAL_MS);
       })

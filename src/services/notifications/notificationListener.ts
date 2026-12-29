@@ -62,15 +62,17 @@ export function subscribeToNotifications({
   // persisted inbox also catches inserts made by another Vercel function
   // instance, and covers browsers that have temporarily lost the SSE stream.
   let polling = false;
+  let closed = false;
   const poll = async () => {
-    if (polling || document.visibilityState === 'hidden') return;
+    if (closed || polling || document.visibilityState === 'hidden') return;
     polling = true;
     try {
       const params = new URLSearchParams({ since: lastSeenAt });
       const response = await fetch(`/api/notifications?${params.toString()}`, { cache: 'no-store' });
-      if (!response.ok) return;
+      if (closed || !response.ok) return;
       const payload = await response.json() as { notifications?: RealtimeNotification[] } | RealtimeNotification[];
       const notifications = Array.isArray(payload) ? payload : payload.notifications ?? [];
+      if(closed)return;
       notifications
         .filter((notification) => Boolean(notification.id))
         .sort((a, b) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime())
@@ -97,6 +99,7 @@ export function subscribeToNotifications({
   window.addEventListener('online', resume);
 
   return () => {
+    closed=true;
     eventSource.close();
     window.clearInterval(pollInterval);
     document.removeEventListener('visibilitychange',resume);

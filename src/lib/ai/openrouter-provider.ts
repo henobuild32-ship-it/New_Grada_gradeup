@@ -1,3 +1,4 @@
+import {appUrl as getGradeUpUrl} from '@/lib/app-url';
 interface OpenRouterInput {
   message: string;
   schoolContext: string;
@@ -28,7 +29,7 @@ async function callOpenRouter(
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${apiKey}`,
-        'HTTP-Referer': process.env.NEXT_PUBLIC_APP_URL || 'https://gradeup-trho.vercel.app',
+        'HTTP-Referer': getGradeUpUrl(),
         'X-Title': 'GradeUp',
       },
       body: JSON.stringify({

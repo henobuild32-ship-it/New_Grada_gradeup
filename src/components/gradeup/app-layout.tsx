@@ -50,7 +50,7 @@ import { useTheme } from '@/components/gradeup/theme-provider';
 import CommandPalette from './command-palette';
 import { toast } from 'sonner';
 import { subscribeToNotifications } from '@/services/notifications/notificationListener';
-import { registerPushNotifications } from '@/services/notifications/pushRegistration';
+
 import NotificationPermissionBanner from './notification-permission-banner';
 import {
   Bell,
@@ -320,16 +320,22 @@ export default function AppLayout({ children }: AppLayoutProps) {
   }, []);
 
   const fetchUnreadNotifications = async () => {
-    if (!user || user.role === 'LECTEUR') return;
+    if (!user) return;
     try {
       const roleParam = user.role !== 'ADMIN' ? `&targetRole=${user.role}` : '';
-      const res = await fetch(`/api/notifications?schoolId=${user.schoolId}${roleParam}`);
+      const res = await fetch(`/api/notifications?inbox=1&schoolId=${user.schoolId}${roleParam}`);
       if (res.ok) {
         const data = await res.json();
         const notifs = Array.isArray(data)
           ? data
           : (Array.isArray(data.notifications) ? data.notifications : []);
-        const unread = notifs.filter((n: any) => !n.read).length;
+        const reader=user.role==='LECTEUR';
+        if(reader && currentPage==='reader-notifications'){
+          try{localStorage.setItem('gradeup-reader-seen:'+user.id,new Date().toISOString());}catch{}
+        }
+        let seen='';
+        try{seen=localStorage.getItem('gradeup-reader-seen:'+user.id)||'';}catch{}
+        const unread = notifs.filter((n: {read:boolean;createdAt:string}) => !n.read && (!reader||n.createdAt>seen)).length;
         setUnreadNotificationsCount(unread);
       }
     } catch {
@@ -337,17 +343,27 @@ export default function AppLayout({ children }: AppLayoutProps) {
     }
   };
 
-  // Real-time notifications SSE subscription + push re-registration
+  useEffect(()=>{
+    if(!user)return;
+    const openInbox=()=>{
+      if(window.location.hash!=='#notifications')return;
+      setCurrentPage(getNotificationPage(user.role));
+      window.history.replaceState(null,'',window.location.pathname+window.location.search);
+    };
+    openInbox();
+    window.addEventListener('hashchange',openInbox);
+    return ()=>window.removeEventListener('hashchange',openInbox);
+  },[user?.id,setCurrentPage]);
+
+  useEffect(()=>{
+    if(user?.role==='LECTEUR' && currentPage==='reader-notifications')void fetchUnreadNotifications();
+  },[currentPage,user?.id]);
+
+  // Live inbox
   useEffect(() => {
-    if (!user || user.role === 'LECTEUR') return;
+    if (!user) return;
 
     const initialFetch = window.setTimeout(() => { void fetchUnreadNotifications(); }, 0);
-
-    // Re-register an already-authorized device only. Permission is requested
-    // from the visible button, where the browser can associate it with a click.
-    if (typeof window !== 'undefined' && window.isSecureContext && 'Notification' in window && Notification.permission === 'granted') {
-      void registerPushNotifications(user.id);
-    }
 
     // Subscribe to SSE stream
     const unsubscribe = subscribeToNotifications({
@@ -381,7 +397,7 @@ export default function AppLayout({ children }: AppLayoutProps) {
       window.removeEventListener('gradeup-notification-read', handleEvents);
       window.removeEventListener('gradeup-notification', handleEvents);
     };
-  }, [user]);
+  }, [user, currentPage==='reader-notifications']);
 
   useEffect(() => {
     const timer = setTimeout(() => setMounted(true), 0);
@@ -542,7 +558,7 @@ export default function AppLayout({ children }: AppLayoutProps) {
                     </span>
                   )}
                 </Button>
-                {user.role !== 'LECTEUR' && <Button
+                <Button
                   variant="ghost"
                   size="icon"
                   aria-label={unreadNotificationsCount > 0 ? `Notifications (${unreadNotificationsCount} non lues)` : 'Notifications'}
@@ -555,7 +571,7 @@ export default function AppLayout({ children }: AppLayoutProps) {
                       {unreadNotificationsCount > 99 ? '99+' : unreadNotificationsCount}
                     </span>
                   )}
-                </Button>}
+                </Button>
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button variant="ghost" className="flex items-center justify-center h-11 w-11 p-0 rounded-full hover:bg-muted transition-all duration-200" aria-label="Menu du compte">
@@ -642,7 +658,7 @@ export default function AppLayout({ children }: AppLayoutProps) {
 
               <div className="flex items-center gap-2">
                 {/* Notification bell */}
-                {user.role !== 'LECTEUR' && <Tooltip>
+                <Tooltip>
                   <TooltipTrigger asChild>
                     <Button
                       variant="ghost"
@@ -661,7 +677,7 @@ export default function AppLayout({ children }: AppLayoutProps) {
                     </Button>
                   </TooltipTrigger>
                   <TooltipContent>Notifications</TooltipContent>
-                </Tooltip>}
+                </Tooltip>
 
                 {/* Communiqués shortcut (tous les rôles, lecture seule sauf admin) */}
                 <Tooltip>
@@ -785,7 +801,7 @@ export default function AppLayout({ children }: AppLayoutProps) {
         >
           {/* ✅ Conteneur de page: flex-1 min-h-0 pour que les enfants puissent scroller */}
           <div className={`min-w-0 w-full max-w-full ${isAiPage ? 'flex flex-1 min-h-0 flex-col overflow-hidden' : 'p-3 sm:p-4 lg:p-6'} animate-fade-in`} key={currentPage}>
-            {!isAiPage && user.role !== 'LECTEUR' && <NotificationPermissionBanner />}
+            {!isAiPage && <NotificationPermissionBanner inbox={currentPage===getNotificationPage(user.role)} />}
             {children}
           </div>
         </main>

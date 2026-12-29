@@ -34,7 +34,10 @@ export const useAppStore = create<AppState>()(
     (set) => ({
       // Auth - do NOT override currentPage when setting user
       user: null,
-      setUser: (user) => set({ user }),
+      setUser: (user) => {
+        if(user && typeof window!=='undefined')try{localStorage.removeItem('gradeup-logout-pending');}catch{}
+        set({user});
+      },
       
       // Navigation
       currentPage: 'auth' as PageView,
@@ -46,6 +49,16 @@ export const useAppStore = create<AppState>()(
 
       // Session
       hydrateSession: async () => {
+        let logoutPending=false;
+        try{logoutPending=typeof window!=='undefined' && Boolean(localStorage.getItem('gradeup-logout-pending'));}catch{}
+        if(logoutPending){
+          set({user:null,currentPage:'auth',chatMessages:{}});
+          try {
+            const r=await fetch('/api/auth/logout',{method:'POST',signal:AbortSignal.timeout(5000)});
+            if(r.ok)localStorage.removeItem('gradeup-logout-pending');
+          }catch{}
+          return;
+        }
         const storedUser = useAppStore.getState().user;
         try {
           const res = await fetch('/api/auth/me', { credentials: 'include' });
@@ -103,8 +116,14 @@ export const useAppStore = create<AppState>()(
         }
       },
       logout: async () => {
+        try{localStorage.setItem('gradeup-logout-pending','1');}catch{}
         try {
-          await fetch('/api/auth/logout', { method: 'POST' });
+          const {detachDevice}=await import('@/services/notifications/pushRegistration');
+          await detachDevice(true);
+        } catch { /* Logout also revokes the device server-side. */ }
+        try {
+          const r=await fetch('/api/auth/logout', { method: 'POST',keepalive:true,signal:AbortSignal.timeout(5000) });
+          if(r.ok)localStorage.removeItem('gradeup-logout-pending');
         } catch {
           /* ignore */
         }
@@ -124,7 +143,7 @@ export const useAppStore = create<AppState>()(
         } catch {
           /* non bloquant */
         }
-        set({ user: null, activeMeetingId: null, currentPage: 'auth' });
+        set({ user: null, activeMeetingId: null, currentPage: 'auth',chatMessages:{} });
       },
       
       // Chat

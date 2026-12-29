@@ -1,5 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
+import { schedulePush } from '@/services/notifications/schedule';
 import { db } from '@/lib/db';
 import { confidentialRole, lockConfidentialCode } from '@/lib/confidential-access';
 
@@ -18,6 +19,7 @@ function authorized(request: NextRequest): boolean {
 export async function GET(request: NextRequest) {
   if (!authorized(request)) return NextResponse.json({ error: 'Non autorisé.' }, { status: 401 });
   try {
+    schedulePush();
     const now = new Date();
     let codesRotated = 0;
     let schoolsProcessed = 0;

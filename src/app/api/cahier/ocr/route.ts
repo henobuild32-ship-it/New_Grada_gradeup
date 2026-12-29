@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import sharp from 'sharp';
 import { PDFParse } from 'pdf-parse';
-import { createWorker } from 'tesseract.js';
+import {createGradeUpWorker} from '@/lib/ocr-worker';
 import { authenticateRequestActive, AuthError } from '@/lib/auth/authenticate';
 import { db } from '@/lib/db';
 import { createPrivateFileUrl, deletePrivateFile, uploadPrivateFile } from '@/lib/storage';
@@ -57,7 +57,7 @@ function collectText(value: unknown, depth = 0): string {
   if (Array.isArray(value)) return value.map((item) => collectText(item, depth + 1)).filter(Boolean).join('\n');
   if (typeof value !== 'object') return '';
   const record = value as Record<string, unknown>;
-  for (const key of ['text', 'markdown', 'content', 'html', 'result', 'output', 'pages', 'data', 'choices']) {
+  for (const key of ['md_results','text', 'markdown', 'content', 'html', 'result', 'output', 'pages', 'data', 'choices']) {
     const text = collectText(record[key], depth + 1);
     if (text) return text;
   }
@@ -67,11 +67,11 @@ function collectText(value: unknown, depth = 0): string {
 async function recognizeWithGLMOcr(signedUrl: string): Promise<{ text: string; lines: OcrLine[]; confidence: null } | null> {
   const key = process.env.GLM_API_KEY || process.env.GLM_API_TOKEN;
   if (!key) return null;
-  const response = await fetch('https://open.bigmodel.cn/api/paas/v4/layout_parsing', {
+  const response = await fetch('https://api.z.ai/api/paas/v4/layout_parsing', {
     method: 'POST',
-    headers: { Authorization: key, 'Content-Type': 'application/json' },
+    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ model: 'glm-ocr', file: signedUrl }),
-    signal: AbortSignal.timeout(45_000),
+    signal: AbortSignal.timeout(18_000),
   });
   if (!response.ok) {
     // Keep provider details and credentials out of logs and user responses.
@@ -85,7 +85,7 @@ async function recognizeWithGLMOcr(signedUrl: string): Promise<{ text: string; l
 }
 
 async function recognizeWithTesseract(image: Buffer): Promise<{ text: string; lines: OcrLine[]; confidence: number }> {
-  const worker = await createWorker('fra+eng', undefined, { logger: () => undefined });
+  const worker = await createGradeUpWorker();
   try {
     await worker.setParameters({ preserve_interword_spaces: '1', user_defined_dpi: '300' });
     const result = await worker.recognize(image, {}, { blocks: true });
@@ -113,7 +113,7 @@ async function recognizeImage(image: Buffer) {
     .sharpen()
     .png()
     .toBuffer();
-  const vision = await recognizeWithVision(processed);
+  const vision = await recognizeWithVision(processed).catch(()=>null);
   if (vision) return { ...vision, provider: 'google-vision' };
   const local = await recognizeWithTesseract(processed);
   return { ...local, provider: 'tesseract' };
@@ -175,6 +175,7 @@ export async function POST(request: NextRequest) {
         const pdfText = await parser.getText({ cellSeparator: ' | ', lineEnforce: true });
         extractedText = pdfText.text.trim();
         if (extractedText.length < 30) {
+          extractedText='';
           const screenshots = await parser.getScreenshot({ scale: 2, imageBuffer: true, imageDataUrl: false });
           pageImages = screenshots.pages.slice(0, MAX_PDF_PAGES).map((page) => Buffer.from(page.data));
         }
@@ -215,7 +216,8 @@ export async function POST(request: NextRequest) {
         await deletePrivateFile(storedPath);
         return NextResponse.json({ error: 'Aucun contenu lisible détecté dans le document.' }, { status: 422 });
       }
-      result = await recognizePages(pageImages);
+      try {result = await recognizePages(pageImages);}
+      catch(e){await deletePrivateFile(storedPath);throw e;}
     }
 
     if (!result.text) {

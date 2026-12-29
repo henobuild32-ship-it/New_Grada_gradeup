@@ -182,6 +182,7 @@ export interface PaymentInfo {
 }
 
 export interface NotificationInfo {
+  title?: string;
   id: string;
   schoolId: string;
   senderId: string;
@@ -344,6 +345,7 @@ export type PageView =
   | 'caisse'
   | 'caisse-notifications'
   | 'reader-dashboard'
+  | 'reader-notifications'
   | 'reader-audit'
   | 'reader-messages'
   | 'teacher-reports'

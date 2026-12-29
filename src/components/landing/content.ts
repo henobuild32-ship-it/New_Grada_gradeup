@@ -1,3 +1,4 @@
+import {appUrl as getGradeUpUrl} from '@/lib/app-url';
 /**
  * Contenu textuel de la page d'accueil GradeUp.
  *
@@ -14,7 +15,7 @@ export const site = {
   country: 'République démocratique du Congo',
   description:
     "GradeUp est l'outil de gestion scolaire des écoles de la RDC et d'Afrique francophone : classes, notes, bulletins, présences, frais scolaires et communication avec les parents.",
-  url: process.env.NEXT_PUBLIC_APP_URL || 'https://gradeup-trho.vercel.app',
+  url: getGradeUpUrl(),
   email: '',
   whatsapp: {
     label: '+243 845 072 349',
@@ -342,7 +343,7 @@ export const faq = {
     },
     {
       q: 'Comment importer mes élèves existants ?',
-      a: "Aujourd'hui, les classes et les élèves sont créés depuis l'espace direction, et la liste peut être exportée en CSV à tout moment. L'import direct d'un fichier Excel/CSV est en préparation : indiquez-le dans votre demande et nous vous préviendrons dès sa mise en service.",
+      a: "Créez les classes dans l’espace direction, puis ouvrez Hors ligne & Sync. Importez une liste CSV ou JSON, ou collez les colonnes depuis Excel. Vérifiez les correspondances avant de confirmer.",
     },
     {
       q: 'Comment se passe le paiement du minerval ?',

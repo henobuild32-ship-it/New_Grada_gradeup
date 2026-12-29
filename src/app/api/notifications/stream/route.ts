@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server';
 import { notificationEmitter } from '@/services/notifications/notificationEmitter';
 import { authenticateRequestActive, AuthError, type AuthUser } from '@/lib/auth/authenticate';
+import {getNotificationPrefs} from '@/services/notifications/preferences';
 import { db } from '@/lib/db';
 
 export const dynamic = 'force-dynamic';
@@ -26,6 +27,7 @@ export async function GET(request: NextRequest) {
     return new Response('Session invalide', { status: 401 });
   }
 
+  const prefs = await getNotificationPrefs(auth.userId);
   const classIds = new Set<string>();
   if (auth.role === 'STUDENT') {
     const enrollments = await db.enrolledClass.findMany({
@@ -65,7 +67,7 @@ export async function GET(request: NextRequest) {
         user: {
           schoolId: auth.schoolId,
           parentId: auth.userId,
-          role: 'STUDENT',
+          role: 'STUDENT',active:true,
           deletedAt: null,
         },
       },
@@ -95,13 +97,14 @@ export async function GET(request: NextRequest) {
       // Live notification event handler
       const onNotification = (notification: {
         id?: string;
+        type?: string;
         schoolId?: string;
         userId?: string | null;
         targetRole?: string | null;
         targetClassId?: string | null;
       }) => {
         // Multi-tenant check
-        if (notification.schoolId !== schoolId) return;
+        if (notification.schoolId !== schoolId || !prefs.inApp || prefs.mutedTypes.includes('*') || prefs.mutedTypes.includes(notification.type || 'INFO')) return;
 
         // Recipient filtering rules:
         // 1. Direct recipient

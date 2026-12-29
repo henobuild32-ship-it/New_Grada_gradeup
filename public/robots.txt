@@ -13,4 +13,4 @@ Allow: /
 User-agent: *
 Allow: /
 
-Sitemap: https://gradeup-trho.vercel.app/sitemap.xml
+Sitemap: https://gradeupcom.vercel.app/sitemap.xml

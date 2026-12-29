@@ -85,6 +85,10 @@ const serwist = new Serwist({
 // réponse hors ligne sur certains navigateurs.
 serwist.setCatchHandler(async ({ request }) => {
   if (request.destination !== 'document') return Response.error();
+  if(new URL(request.url).pathname==='/app'){
+    const shell=await caches.match('/app',{cacheName:'gradeup-shell'});
+    if(shell)return shell;
+  }
   const offlinePage = await serwist.matchPrecache('/offline');
   if (offlinePage) return offlinePage;
   return new Response(
@@ -139,9 +143,9 @@ self.addEventListener("push", (event: any) => {
       icon: data.icon || "/logo-gradeup.png",
       badge: data.badge || "/logo-gradeup.png",
       vibrate: [200, 100, 200],
-      renotify: true,
+      renotify: false,
       tag: data.tag || data.id || crypto.randomUUID(),
-      requireInteraction: true,
+      requireInteraction: false,
       data: data.data || { url: "/" },
       actions: [
         { action: "open", title: "Ouvrir" },
@@ -167,14 +171,14 @@ self.addEventListener("push", (event: any) => {
 self.addEventListener("notificationclick", (event: any) => {
   event.notification.close();
   if (event.action === "dismiss") return;
-  const urlToOpen = event.notification.data?.url || "/";
+  const urlToOpen = new URL('/app#notifications',self.location.origin).href;
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((windowClients: any) => {
       for (let i = 0; i < windowClients.length; i++) {
         const client = windowClients[i];
         if ("focus" in client) {
-          client.focus();
-          if (client.navigate) return client.navigate(urlToOpen);
+          if (new URL(client.url).pathname!=='/app') continue;
+          if (client.navigate) return client.navigate(urlToOpen).then((tab:any)=>tab?.focus());
           return client;
         }
       }

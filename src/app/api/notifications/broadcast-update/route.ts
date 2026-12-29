@@ -4,23 +4,8 @@ import { createNotification } from '@/services/notifications/createNotification'
 import { sendOneSignalToUserIds } from '@/services/onesignal/sender';
 import { requireAuth } from '@/lib/api/rbac';
 import { handleApiError } from '@/lib/api/errors';
-import webpush from 'web-push';
+
 import { APP_VERSION, APP_VERSION_LABEL } from '@/lib/app-version';
-
-const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY || '';
-const privateKey = process.env.VAPID_PRIVATE_KEY || '';
-
-if (publicKey && privateKey) {
-  try {
-    webpush.setVapidDetails(
-      'mailto:gradeupgradeup6@gmail.com',
-      publicKey,
-      privateKey
-    );
-  } catch (e) {
-    console.error('[BroadcastUpdate] Webpush VAPID init error:', e);
-  }
-}
 
 // Route pour envoyer la notification de mise à jour GradeUp (ADMIN uniquement,
 // et strictement limitée à l'école de l'admin connecté).
@@ -37,7 +22,7 @@ export async function POST(request: NextRequest) {
     });
 
     const schoolUserIds = (
-      await db.user.findMany({ where: { schoolId }, select: { id: true } })
+      await db.user.findMany({ where: { schoolId, active:true, deletedAt:null, pushSubscriptions:{none:{deletedAt:null}} }, select: { id: true } })
     ).map((u) => u.id);
 
     const title = `🚀 GradeUp ${APP_VERSION_LABEL} est disponible !`;
@@ -65,45 +50,8 @@ export async function POST(request: NextRequest) {
       createdNotifications.push(notif);
     }
 
-    // 2. Envoyer un Web Push aux appareils abonnés des comptes de cette école
-    let pushSentCount = 0;
-    if (publicKey && privateKey) {
-      const subscriptions = await db.pushSubscription.findMany({
-        where: { userId: { in: schoolUserIds } },
-      });
-      
-      const pushPayload = JSON.stringify({
-        title,
-        body: message,
-        icon: '/logo-gradeup-mark.png',
-        badge: '/logo-gradeup-mark.png',
-        tag: 'gradeup-update',
-        requireInteraction: true,
-        data: { url: '/', type: 'APP_UPDATE', version: APP_VERSION },
-      });
-
-      const pushPromises = subscriptions.map(async (sub) => {
-        try {
-          await webpush.sendNotification(
-            {
-              endpoint: sub.endpoint,
-              keys: {
-                p256dh: sub.p256dh,
-                auth: sub.auth,
-              },
-            },
-            pushPayload
-          );
-          pushSentCount++;
-        } catch (err: any) {
-          if (err.statusCode === 410 || err.statusCode === 404) {
-            await db.pushSubscription.delete({ where: { id: sub.id } }).catch(() => {});
-          }
-        }
-      });
-
-      await Promise.all(pushPromises);
-    }
+    // Native push is queued transactionally. OneSignal serves separate installations.
+    const pushQueued = await db.pushDelivery.count({where:{notificationId:{in:createdNotifications.map(n=>n.id)}}});
 
     // 3. Push OneSignal ciblé sur les comptes de l'école (external_id = user id)
     await sendOneSignalToUserIds(schoolUserIds, {
@@ -117,7 +65,7 @@ export async function POST(request: NextRequest) {
       success: true,
       message: `Notification de mise à jour ${APP_VERSION_LABEL} diffusée avec succès.`,
       notificationsCreated: createdNotifications.length,
-      pushSentCount,
+      pushQueued,
     });
   } catch (error) {
     console.error('[BROADCAST NOTIFICATION ERROR]', error);

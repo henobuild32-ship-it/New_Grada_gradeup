@@ -181,6 +181,7 @@ export const NAV_ITEMS_BY_ROLE: Record<UserRole, NavItem[]> = {
     { label: 'Réunions', page: 'admin-conferences', icon: Video, emoji: '🎥' },
     { label: 'Bibliothèque', page: 'library', icon: Library, emoji: '📚' },
     { label: 'Calendrier', page: 'calendar', icon: CalendarDays, emoji: '📆' },
+    { label: 'Notifications', page: 'reader-notifications', icon: Bell, emoji: '🔔' },
     { label: 'Journal d’audit', page: 'reader-audit', icon: ScrollText, emoji: '🧾' },
     { label: 'Écrire à l’administrateur', page: 'reader-messages', icon: MessageSquare, emoji: '💬' },
   ],
@@ -263,6 +264,7 @@ export const PAGE_TITLES: Record<PageView, string> = {
   caisse: 'Caisse',
   'caisse-notifications': 'Notifications',
   'reader-dashboard': 'Espace Lecteur',
+  'reader-notifications': 'Notifications',
   'reader-audit': 'Journal d’audit',
   'reader-messages': 'Écrire à l’administrateur',
   'teacher-dashboard': 'Tableau de bord',
@@ -326,7 +328,7 @@ export const NOTIFICATION_PAGE_BY_ROLE: Record<UserRole, PageView> = {
   TEACHER: 'teacher-notifications',
   STUDENT: 'student-notifications',
   PARENT: 'parent-notifications',
-  LECTEUR: 'reader-audit',
+  LECTEUR: 'reader-notifications',
 };
 
 export function getNotificationPage(role: UserRole): PageView {

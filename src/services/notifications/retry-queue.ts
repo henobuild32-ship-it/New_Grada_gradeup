@@ -1,76 +1,57 @@
-/**
- * File de retry pour l'envoi des notifications push (Phase 3).
- * Objectif : ne JAMAIS perdre un push — on réessaie avec backoff exponentiel
- * jusqu'à N tentatives ; au-delà, l'échec est loggé (la notif in-app reste
- * persistée en base, c'est la source de vérité).
- *
- * Implémentation en mémoire (single instance) — suffisant pour le déploiement
- * actuel ; remplacer par une queue durable (BullMQ/pg-boss) en multi-instances.
- */
+import {db} from '@/lib/db';
+import {pushConfig, sendDevice} from './pushSender';
 
-interface RetryJob {
-  id: string;
-  attempt: number;
-  maxAttempts: number;
-  nextRunAt: number;
-  run: () => Promise<void>;
-  label: string;
-}
+type Delivery = {
+  notificationId: string; subscriptionId: string; attempts: number; endpoint: string;
+  auth: string; p256dh: string; allowed: boolean; muted: string; type: string;
+};
 
-const queue: RetryJob[] = [];
-let timer: NodeJS.Timeout | null = null;
-
-const BASE_DELAY_MS = 5_000;        // 5 s, 10 s, 20 s, 40 s…
-const MAX_ATTEMPTS = 5;
-
-function scheduleTick(): void {
-  if (timer) return;
-  timer = setTimeout(() => {
-    timer = null;
-    void drain();
-  }, 1_000);
-  timer.unref?.();
-}
-
-async function drain(): Promise<void> {
-  const now = Date.now();
-  const due = queue.filter((j) => j.nextRunAt <= now);
-  for (const job of due) {
-    const idx = queue.indexOf(job);
-    if (idx >= 0) queue.splice(idx, 1);
-    try {
-      await job.run();
-    } catch (e) {
-      job.attempt += 1;
-      if (job.attempt >= job.maxAttempts) {
-        console.error(`[notify-retry] abandon après ${job.attempt} essais : ${job.label}`, e);
-        continue;
-      }
-      const delay = BASE_DELAY_MS * Math.pow(2, job.attempt - 1);
-      job.nextRunAt = Date.now() + delay;
-      queue.push(job);
-      console.warn(`[notify-retry] échec (${job.attempt}/${job.maxAttempts}) — nouvel essai dans ${delay} ms : ${job.label}`);
-    }
+async function dispatch(job: Delivery) {
+  const {notificationId,subscriptionId,attempts} = job;
+  const where = {notificationId,subscriptionId,attempts};
+  let muted = true;
+  try {
+    const types = JSON.parse(job.muted);
+    muted = !Array.isArray(types) || types.includes('*') || types.includes(job.type);
+  } catch { /* fail closed */ }
+  const result = job.allowed && !muted ? await sendDevice(job,'gradeup-'+notificationId) : 'skip';
+  if (result === 'expired') {
+    await db.pushSubscription.deleteMany({where:{id:subscriptionId, endpoint:job.endpoint}});
+  } else if (result === 'retry' && attempts < 8) {
+    const delay = Math.min(3600, 15 * 2 ** (attempts-1));
+    await db.pushDelivery.updateMany({where,data:{nextAt:new Date(Date.now()+delay*1000)}});
+  } else {
+    if (result === 'retry') console.warn('Push delivery exhausted after eight attempts');
+    await db.pushDelivery.deleteMany({where});
   }
-  if (queue.length > 0) scheduleTick();
+  return result;
 }
 
-/** Enfile un envoi avec retries. Retourne le job id. */
-export function enqueueNotificationSend(label: string, run: () => Promise<void>): string {
-  const job: RetryJob = {
-    id: `nj_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
-    attempt: 0,
-    maxAttempts: MAX_ATTEMPTS,
-    nextRunAt: Date.now(),
-    run,
-    label,
-    };
-  queue.push(job);
-  scheduleTick();
-  return job.id;
-}
-
-/** Taille de la file (monitoring/centre de sync). */
-export function pendingNotificationJobs(): number {
-  return queue.length;
+// Claims are atomic across Vercel instances. A failed worker releases its lease automatically.
+export async function drainPushQueue(budgetMs=12000) {
+  const deadline=Date.now()+budgetMs;
+  let processed=0;
+  if (!pushConfig()) return {configured:false, processed};
+  do {
+    const jobs=await db.$queryRaw<Delivery[]>`
+      WITH due AS (
+        SELECT "notificationId","subscriptionId" FROM "PushDelivery"
+        WHERE "nextAt" <= now() ORDER BY "nextAt" LIMIT 12 FOR UPDATE SKIP LOCKED
+      ), claimed AS (
+        UPDATE "PushDelivery" d SET "nextAt"=now()+interval '90 seconds', attempts=d.attempts+1
+        FROM due WHERE d."notificationId"=due."notificationId" AND d."subscriptionId"=due."subscriptionId"
+        RETURNING d.*
+      )
+      SELECT c.*,s.endpoint,s.auth,s.p256dh,n.type,coalesce(p."mutedTypes",'[]') AS muted,
+        (c."createdAt">now()-interval '24 hours' AND s."authVersion"=u."authVersion" AND
+         s."deletedAt" IS NULL AND coalesce(p.push,true) AND public.gradeup_push_recipient(n,u)) AS allowed
+      FROM claimed c JOIN "PushSubscription" s ON s.id=c."subscriptionId"
+      JOIN "User" u ON u.id=s."userId"
+      JOIN "Notification" n ON n.id=c."notificationId"
+      LEFT JOIN "NotificationPreference" p ON p."userId"=u.id`;
+    await Promise.all(jobs.map(dispatch));
+    processed+=jobs.length;
+    if (jobs.length<12) break;
+  } while(Date.now()<deadline);
+  return {configured:true,processed};
 }

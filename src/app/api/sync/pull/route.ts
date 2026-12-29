@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { gzipSync, constants as zlibConstants } from 'node:zlib';
 import { db } from '@/lib/db';
-import { authenticateRequest, AuthError } from '@/lib/auth/authenticate';
+import { authenticateRequestActive, AuthError } from '@/lib/auth/authenticate';
 import { SYNC_PULL_PAGE_SIZE } from '@/lib/sync/constants';
 
 /**
@@ -90,7 +90,7 @@ async function teacherClassIds(teacherId: string, schoolId: string): Promise<str
 
 export async function GET(request: NextRequest) {
   try {
-    const auth = await authenticateRequest(request);
+    const auth = await authenticateRequestActive(request);
     const { searchParams } = new URL(request.url);
     const since = parseSince(searchParams.get('since'));
     const requestedOffset = Number(searchParams.get('offset') ?? '0');
@@ -140,7 +140,7 @@ export async function GET(request: NextRequest) {
         case 'bulletins': entities.bulletins = await db.bulletin.findMany({ where: where(), ...pageArgs }); break;
       case 'payments': return syncJson(request,{error:'Données réservées à la caisse.'},403);
         case 'messages': entities.messages = await db.message.findMany({ where: { schoolId, deletedAt: null, OR: [{ senderId: userId }, { recipientId: userId }], createdAt: { ...(since ? { gt: since } : {}), lte: cursor } }, ...pageArgs }); break;
-        case 'notifications': entities.notifications = await db.notification.findMany({ where: { schoolId, deletedAt: null, OR: [{ userId }, { userId: null }], createdAt: { ...(since ? { gt: since } : {}), lte: cursor } }, ...pageArgs }); break;
+        case 'notifications': entities.notifications = await db.notification.findMany({ where: { schoolId, deletedAt: null, OR: [{ userId }, { userId: null, targetRole:{in:['ALL','ADMIN']}, targetClassId:'' }], createdAt: { ...(since ? { gt: since } : {}), lte: cursor } }, ...pageArgs }); break;
         case 'schedules': entities.schedules = await db.courseSchedule.findMany({ where: where(), ...pageArgs }); break;
         case 'resources': entities.resources = await db.ressource.findMany({ where: where(), ...pageArgs }); break;
         case 'periods': entities.periods = await db.period.findMany({ where: where(), ...pageArgs }); break;
@@ -178,7 +178,7 @@ export async function GET(request: NextRequest) {
         db.bulletin.findMany({ where: where(), ...pageArgs }),
         [],
         db.message.findMany({ where: { schoolId, deletedAt: null, OR: [{ senderId: userId }, { recipientId: userId }], createdAt: { ...(since ? { gt: since } : {}), lte: cursor } }, ...pageArgs }),
-        db.notification.findMany({ where: { schoolId, deletedAt: null, OR: [{ userId }, { userId: null }], createdAt: { ...(since ? { gt: since } : {}), lte: cursor } }, ...pageArgs }),
+        db.notification.findMany({ where: { schoolId, deletedAt: null, OR: [{ userId }, { userId: null, targetRole:{in:['ALL','ADMIN']}, targetClassId:'' }], createdAt: { ...(since ? { gt: since } : {}), lte: cursor } }, ...pageArgs }),
         db.courseSchedule.findMany({ where: where(), ...pageArgs }),
         db.ressource.findMany({ where: where(), ...pageArgs }),
         db.period.findMany({ where: where(), ...pageArgs }),
@@ -230,8 +230,10 @@ export async function GET(request: NextRequest) {
         { userId },
         {
           userId: null,
-          targetRole: { in: ['ALL', role] },
-          OR: [{ targetClassId: '' }, { targetClassId: { in: scopedClassIds } }],
+          OR: [
+            {targetRole:{in:['ALL',role]},targetClassId:''},
+            {targetRole:{in:['CLASS',role]},targetClassId:{in:scopedClassIds}},
+          ],
         },
       ],
     };

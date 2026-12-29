@@ -1,7 +1,8 @@
+import {appUrl as getGradeUpUrl} from '@/lib/app-url';
 import type { MetadataRoute } from 'next';
 
 export default function sitemap(): MetadataRoute.Sitemap {
-  const baseUrl = process.env.NEXT_PUBLIC_APP_URL || 'https://gradeup-trho.vercel.app';
+  const baseUrl = getGradeUpUrl();
   return [
     '',
     '/faq',
