@@ -26,26 +26,16 @@ export async function authenticateRequest(req: NextRequest): Promise<AuthUser> {
   const claims = verifyAccessToken(token);
   if (!claims) throw new AuthError('Session expirée ou invalide. Veuillez vous reconnecter.', 401);
 
-  let role = claims.role;
-  let schoolId = claims.schoolId;
-  let userId = claims.sub;
-  let name = claims.name;
-  let authVersion = claims.authVersion;
-  const confidentialRole = claims.role === 'LECTEUR' || claims.role === 'CAISSIER';
-  if (confidentialRole) {
-    const user = await db.user.findUnique({
-      where: { id: claims.sub },
-      select: { id: true, schoolId: true, role: true, fullName: true, active: true, deletedAt: true, authVersion: true, lastActivityAt: true },
-    });
-    if (!user || !user.active || user.deletedAt) throw new AuthError('Compte désactivé ou supprimé. Veuillez contacter l’administrateur.', 403);
-    if ((claims.authVersion ?? 0) !== (user.authVersion ?? 0)) throw new AuthError('Session révoquée. Veuillez vous reconnecter.', 401);
-    if (claims.schoolId !== user.schoolId || claims.role !== user.role) throw new AuthError('Session invalide.', 401);
-    role = user.role;
-    schoolId = user.schoolId;
-    userId = user.id;
-    name = user.fullName;
-    authVersion = user.authVersion;
-
+  // Même une route de consultation doit refuser une session révoquée par OTP.
+  const user = await db.user.findUnique({
+    where: { id: claims.sub },
+    select: { id: true, schoolId: true, role: true, fullName: true, active: true, deletedAt: true, authVersion: true, lastActivityAt: true },
+  });
+  if (!user || !user.active || user.deletedAt) throw new AuthError('Compte désactivé ou supprimé. Veuillez contacter l’administrateur.', 403);
+  if ((claims.authVersion ?? 0) !== user.authVersion) throw new AuthError('Session révoquée. Veuillez vous reconnecter.', 401);
+  if (claims.schoolId !== user.schoolId || claims.role !== user.role) throw new AuthError('Session invalide.', 401);
+  const { role, schoolId, id: userId, fullName: name, authVersion } = user;
+  if (role === 'LECTEUR' || role === 'CAISSIER') {
     if (!user.lastActivityAt || user.lastActivityAt.getTime() < Date.now() - 2 * 60 * 1000) {
       void db.user.updateMany({
         where: {
@@ -81,19 +71,5 @@ export async function authenticateRequest(req: NextRequest): Promise<AuthUser> {
   };
 }
 
-/**
- * Comme authenticateRequest, mais vérifie en base que le compte est toujours actif.
- * Utiliser dans les routes sensibles (admin, finances, etc.).
- */
-export async function authenticateRequestActive(req: NextRequest): Promise<AuthUser> {
-  const auth = await authenticateRequest(req);
-  if (auth.role === 'LECTEUR' || auth.role === 'CAISSIER') return auth;
-  const user = await db.user.findUnique({
-    where: { id: auth.userId },
-    select: { id: true, active: true, authVersion: true, deletedAt: true, schoolId: true, role: true },
-  });
-  if (!user || !user.active || user.deletedAt) throw new AuthError('Compte désactivé ou supprimé. Veuillez contacter l’administrateur.', 403);
-  if (user.schoolId !== auth.schoolId || user.role !== auth.role) throw new AuthError('Session invalide.',401);
-  if ((auth.authVersion ?? 0) !== (user.authVersion ?? 0)) throw new AuthError('Session révoquée. Veuillez vous reconnecter.', 401);
-  return auth;
-}
+// Conserve la compatibilité avec les routes qui demandent explicitement le contrôle du compte actif.
+export const authenticateRequestActive = authenticateRequest;

@@ -14,7 +14,10 @@ export async function POST(request: NextRequest) {
         headers: { 'Retry-After': String(rl.retryAfterSeconds) },
       });
     }
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
+    if (!body || typeof body.password !== 'string' || body.password.length > 128 || [body.email, body.inviteCode, body.fullName].some(field => field != null && typeof field !== 'string')) {
+      return NextResponse.json({ error: 'Identifiants invalides.' }, { status: 400 });
+    }
     const { inviteCode, fullName, password, email, isAdminLogin } = body;
 
     let user;
@@ -29,79 +32,25 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      // Chercher l'école par son email
-      const normalizedSchoolEmail = email.trim().toLowerCase();
-      school = await db.school.findFirst({
-        where: { email: { equals: normalizedSchoolEmail, mode: 'insensitive' } },
+
+      // La seule référence est le mot de passe actuel du compte administrateur.
+      const address = { equals: email.trim(), mode: 'insensitive' as const };
+      school = await db.school.findFirst({ where: { email: address, deletedAt: null } });
+      const include = { school: true, classEnrollments: { include: { class: true } }, children: true };
+      const scope = { role: 'ADMIN', deletedAt: null, school: { deletedAt: null } };
+      const matches = await db.user.findMany({
+        where: { ...scope, email: address, ...(school && { schoolId: school.id }) },
+        include, take: 2,
       });
-      if (!school) {
-        // Fallback : chercher un utilisateur ADMIN par email directement
-        const adminUser = await db.user.findFirst({
-          where: {
-            email: { equals: normalizedSchoolEmail, mode: 'insensitive' },
-            role: 'ADMIN',
-          },
-          include: {
-            school: true,
-            classEnrollments: { include: { class: true } },
-            children: true,
-          },
-        });
-        if (adminUser && (await verifyPassword(password, adminUser.password))) {
-          user = adminUser;
-          school = adminUser.school;
-        } else {
-          return NextResponse.json(
-            { error: 'Aucun compte administrateur trouvé avec cet email.' },
-            { status: 404 }
-          );
-        }
-      } else {
-        // Vérifier le mot de passe de l'école OU du compte admin
-        let passwordMatch = false;
-
-        // 1) Essayer le mot de passe de l'école
-        if (school.password) {
-          passwordMatch = await verifyPassword(password, school.password);
-        }
-
-        // 2) Si ça ne marche pas, trouver l'admin et vérifier son mot de passe
-        if (!passwordMatch) {
-          const adminCandidate = await db.user.findFirst({
-            where: { schoolId: school.id, role: 'ADMIN' },
-          });
-          if (adminCandidate) {
-            passwordMatch = await verifyPassword(password, adminCandidate.password);
-          }
-        }
-
-        if (!passwordMatch) {
-          return NextResponse.json(
-            { error: 'Mot de passe incorrect.' },
-            { status: 401 }
-          );
-        }
-
-        // Trouver l'admin de cette école
-        user = await db.user.findFirst({
-          where: {
-            schoolId: school.id,
-            role: 'ADMIN',
-          },
-          include: {
-            school: true,
-            classEnrollments: { include: { class: true } },
-            children: true,
-          },
-        });
-
-        if (!user) {
-          return NextResponse.json(
-            { error: 'Compte administrateur introuvable pour cette école.' },
-            { status: 404 }
-          );
-        }
+      // Une ancienne école peut utiliser une adresse distincte pour son unique administrateur.
+      if (!matches.length && school) {
+        matches.push(...await db.user.findMany({ where: { ...scope, schoolId: school.id }, include, take: 2 }));
       }
+      if (matches.length !== 1 || !(await verifyPassword(password, matches[0].password))) {
+        return NextResponse.json({ error: 'Adresse ou mot de passe incorrect.' }, { status: 401 });
+      }
+      user = matches[0];
+      school = user.school;
 
     // ====== USER LOGIN : par code école + nom + mot de passe ======
     } else {
@@ -114,7 +63,7 @@ export async function POST(request: NextRequest) {
 
       // Trouver l'école par code d'invitation
       school = await db.school.findUnique({ where: { inviteCode: inviteCode.trim().toUpperCase() } });
-      if (!school) {
+      if (!school || school.deletedAt) {
         return NextResponse.json(
           { error: 'Code école invalide. Vérifiez le code fourni par votre administrateur.' },
           { status: 404 }
@@ -222,8 +171,7 @@ export async function POST(request: NextRequest) {
     setAuthCookies(response, user, resolvedSchool);
     return response;
   } catch (error: unknown) {
-    console.error('[LOGIN ERROR]', error);
-    const message = error instanceof Error ? error.message : 'Erreur interne du serveur.';
-    return NextResponse.json({ error: `Erreur serveur: ${message}` }, { status: 500 });
+    console.error('[LOGIN ERROR]', error instanceof Error ? error.name : 'Erreur');
+    return NextResponse.json({ error: 'Connexion indisponible. Réessayez dans quelques instants.' }, { status: 500 });
   }
 }

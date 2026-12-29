@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { authenticateRequestActive, AuthError } from '@/lib/auth/authenticate';
@@ -27,11 +28,14 @@ export async function POST(request: NextRequest) {
     }
 
     // Si aucun mot de passe n'est fourni, en générer un temporaire
-    const generatedPassword = newPassword || `Pass${Math.floor(1000 + Math.random() * 9000)}!`;
+    if (newPassword && (typeof newPassword !== 'string' || newPassword.length < 8 || newPassword.length > 128)) {
+      return NextResponse.json({ error: 'Utilisez entre 8 et 128 caractères.' }, { status: 400 });
+    }
+    const generatedPassword = newPassword || randomBytes(15).toString('base64url');
 
     await db.user.update({
       where: { id: userId },
-      data: { password: await hashPassword(generatedPassword) },
+      data: { password: await hashPassword(generatedPassword), authVersion: {increment:1} },
     });
 
     return NextResponse.json({

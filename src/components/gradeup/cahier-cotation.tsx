@@ -1,5 +1,7 @@
 'use client';
 
+import {scoreFromOcrLine} from '@/lib/ocr-score';
+
 /**
  * CahierCotation
  * ─────────────────────────────────────────────────────────────────────────────
@@ -102,6 +104,7 @@ interface OcrReviewRow {
 }
 
 interface OcrImportResult {
+  warning?: string;
   sourceDocumentPath: string;
   sourceDocumentName: string;
   text: string;
@@ -590,6 +593,7 @@ export default function CahierCotation() {
       formData.append('classId', selectedClassId);
       formData.append('courseId', selectedCourseId);
       const response = await fetch('/api/cahier/ocr', { method: 'POST', body: formData });
+      if (response.status === 413) throw new Error('Le document est trop volumineux. Utilisez une photo compressée ou séparez les pages du PDF.');
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || 'Échec de la reconnaissance OCR.');
 
@@ -610,8 +614,7 @@ export default function CahierCotation() {
       const rows: OcrReviewRow[] = [];
 
       for (const line of result.lines || []) {
-        const numericTokens = [...line.text.matchAll(/(?:^|\D)(\d{1,3}(?:[.,]\d{1,2})?)(?=\D|$)/g)].map((match) => Number(match[1].replace(',', '.')));
-        const score = numericTokens.reverse().find((value) => Number.isFinite(value) && value >= 0 && value <= maxValue);
+        const score = scoreFromOcrLine(line.text, maxValue);
         if (score === undefined) continue;
         const sourceName = line.text.replace(/\d+(?:[.,]\d+)?/g, ' ').replace(/[|:;=+\-_/\\]+/g, ' ').trim();
         const lineName = normalizeOcrName(sourceName);
@@ -1467,6 +1470,7 @@ export default function CahierCotation() {
                   <Input id="ocr-max-score" type="number" min="1" step="0.5" value={ocrMaxScore} onChange={(event) => setOcrMaxScore(event.target.value)} />
                 </div>
                 <p className="text-xs text-muted-foreground sm:col-span-2">
+                  {ocrResult.warning && <span role="status" className="mb-2 block rounded-md bg-amber-50 p-3 text-amber-950">{ocrResult.warning}</span>}
                   {ocrResult.sourceDocumentName} · {ocrResult.provider} · {ocrResult.confidence === null ? (ocrResult.provider === 'pdf-text' ? 'Texte PDF natif' : 'Confiance non fournie par le moteur') : `Confiance OCR moyenne : ${Math.round(ocrResult.confidence)} %`} · {classes.find((item) => item.id === ocrResult.classId)?.name} · {courses.find((item) => item.id === ocrResult.courseId)?.name} · {ocrResult.period} · {schoolYears.find((year) => year.id === ocrResult.schoolYearId)?.year}
                 </p>
               </div>

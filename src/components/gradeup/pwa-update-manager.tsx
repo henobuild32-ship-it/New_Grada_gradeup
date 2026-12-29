@@ -66,8 +66,8 @@ export default function PWAUpdateManager() {
           const reg = await navigator.serviceWorker.ready;
           await reg.showNotification('Nouvelle mise à jour GradeUp', {
             body: `GradeUp ${APP_VERSION_LABEL} est disponible.`,
-            icon: '/icon-192x192.png',
-            badge: '/icon-192x192.png',
+            icon: '/logo-gradeup-mark.png',
+            badge: '/logo-gradeup-mark.png',
             tag: `gradeup-update-${fingerprint}`,
             data: { url: '/' },
           });

@@ -187,8 +187,8 @@ export default function ProfilePage() {
       toast({ title: 'Erreur', description: 'Veuillez remplir tous les champs du mot de passe.', variant: 'destructive' });
       return;
     }
-    if (newPassword.length < 4) {
-      toast({ title: 'Erreur', description: 'Le nouveau mot de passe doit contenir au moins 4 caractères.', variant: 'destructive' });
+    if (newPassword.length < 8) {
+      toast({ title: 'Erreur', description: 'Le nouveau mot de passe doit contenir au moins 8 caractères.', variant: 'destructive' });
       return;
     }
     if (newPassword !== confirmPassword) {

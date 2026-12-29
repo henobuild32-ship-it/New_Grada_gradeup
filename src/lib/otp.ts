@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import {appUrl as getGradeUpUrl} from '@/lib/app-url';
 import { Prisma } from '@prisma/client';
 import { db } from '@/lib/db';
@@ -76,12 +78,13 @@ export async function createAndSendOtp(
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   })[char] ?? char);
   const appUrl = getGradeUpUrl().replace(/\/+$/, '');
-  const logoUrl = `${appUrl}/logo-gradeup.png`;
+  const inlineLogo = await readFile(join(process.cwd(), 'public', 'logo-gradeup-mark.png')).catch(() => undefined);
+  const logoUrl = inlineLogo ? 'cid:logo-gradeup@gradeup' : `${appUrl}/logo-gradeup-mark.png`;
 
   const html = `
     <div style="font-family:Arial,Helvetica,sans-serif;max-width:480px;margin:auto;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden">
-      <div style="background:linear-gradient(90deg,#2563eb,#6d28d9);padding:16px 24px;color:#fff;display:flex;align-items:center;gap:14px">
-        <img src="${logoUrl}" alt="GradeUp" width="54" height="54" style="display:block;width:54px;height:54px;object-fit:contain;background:#fff;border-radius:12px;padding:5px" />
+      <div style="background:#141c29;padding:20px 24px;color:#fff">
+        <img src="${logoUrl}" alt="GradeUp" width="54" height="54" style="display:block;width:54px;height:54px;object-fit:contain;border-radius:10px;margin-bottom:12px" />
         <div><p style="margin:0 0 5px;font-size:13px;font-weight:700;letter-spacing:.04em">GRADEUP</p><h2 style="margin:0;font-size:18px">${safeSchoolName} — Réinitialisation du mot de passe</h2></div>
       </div>
       <div style="padding:24px">
@@ -104,9 +107,10 @@ export async function createAndSendOtp(
   try {
     const sent = await sendEmail({
       to: email,
-      subject: `Code de réinitialisation — ${schoolName}`,
+      subject: `GradeUp — Code de réinitialisation — ${schoolName}`,
       text: `Votre code de réinitialisation est : ${otp}. Valable 10 minutes.`,
       html,
+      inlineLogo,
     });
     if (!sent) throw new OtpDeliveryError();
   } catch (error) {

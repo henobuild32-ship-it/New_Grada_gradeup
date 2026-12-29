@@ -338,7 +338,7 @@ export default function AdminUsers() {
       password: '',
       role: (u.role as AdminUserFormValues['role']) || 'STUDENT',
       gender: u.gender === 'F' || u.gender === 'M' ? u.gender : '',
-      birthDate: u.birthDate || '',
+      birthDate: u.birthDate?.slice(0, 10) || '',
       specialty: u.specialty || '',
       phone: u.phone || '',
       className: u.classEnrollments?.[0]?.class?.name || '',
@@ -390,7 +390,7 @@ export default function AdminUsers() {
           email: data.email,
           role: data.role,
           gender: data.gender,
-          birthDate: data.birthDate,
+          birthDate: data.birthDate || undefined,
           specialty: data.specialty,
           phone: data.phone,
           classId: data.role === 'STUDENT' ? data.classId : undefined,
@@ -399,7 +399,7 @@ export default function AdminUsers() {
           photoUrl: photoPreview,
         };
         if (data.password) body.password = data.password;
-        if (data.role === 'STUDENT' && data.parentId) body.parentId = data.parentId;
+        if (data.role === 'STUDENT') body.parentId = data.parentId || null;
 
         const res = await fetch(`/api/users/${editingUser.id}`, {
           method: 'PUT',
@@ -417,7 +417,7 @@ export default function AdminUsers() {
           password: data.password,
           role: data.role,
           gender: data.gender,
-          birthDate: data.birthDate,
+          birthDate: data.birthDate || undefined,
           specialty: data.specialty,
           phone: data.phone,
           classId: data.role === 'STUDENT' ? data.classId : undefined,
@@ -1438,13 +1438,14 @@ export default function AdminUsers() {
                 <div className="space-y-1.5">
                   <Label>Parent référent (optionnel)</Label>
                   <Select
-                    value={form.watch('parentId') || undefined}
-                    onValueChange={(v) => form.setValue('parentId', v)}
+                    value={form.watch('parentId') || 'none'}
+                    onValueChange={(v) => form.setValue('parentId', v === 'none' ? '' : v)}
                   >
                     <SelectTrigger className="h-11">
                       <SelectValue placeholder="Associer un compte parent existant" />
                     </SelectTrigger>
                     <SelectContent>
+                      <SelectItem value="none">Aucun parent associé</SelectItem>
                       {parents.map((p) => (
                         <SelectItem key={p.id} value={p.id}>
                           {p.fullName}

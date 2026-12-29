@@ -140,8 +140,8 @@ self.addEventListener("push", (event: any) => {
     const title = data.title || "GradeUp";
     const options = {
       body: data.body || "Nouvelle notification de GradeUp.",
-      icon: data.icon || "/logo-gradeup.png",
-      badge: data.badge || "/logo-gradeup.png",
+      icon: "/logo-gradeup-mark.png",
+      badge: "/logo-gradeup-mark.png",
       vibrate: [200, 100, 200],
       renotify: false,
       tag: data.tag || data.id || crypto.randomUUID(),

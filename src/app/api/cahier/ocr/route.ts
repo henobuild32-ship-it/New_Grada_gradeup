@@ -64,18 +64,27 @@ function collectText(value: unknown, depth = 0): string {
   return '';
 }
 
+// Ne pas répéter une demande facturée ou refusée pour chaque page du même établissement.
+let glmResumeAt = 0;
+let glmReason = '';
 async function recognizeWithGLMOcr(signedUrl: string): Promise<{ text: string; lines: OcrLine[]; confidence: null } | null> {
   const key = process.env.GLM_API_KEY || process.env.GLM_API_TOKEN;
   if (!key) return null;
   const response = await fetch('https://api.z.ai/api/paas/v4/layout_parsing', {
     method: 'POST',
-    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    headers: { Authorization: `Bearer ${key.trim()}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ model: 'glm-ocr', file: signedUrl }),
     signal: AbortSignal.timeout(18_000),
   });
   if (!response.ok) {
     // Keep provider details and credentials out of logs and user responses.
-    console.error('[Cahier OCR] GLM-OCR returned HTTP', response.status);
+    const code = Number((await response.json().catch(() => null))?.error?.code);
+    const noCredit = code === 1113;
+    if (response.status === 429 || noCredit) {
+      glmResumeAt = Date.now() + (noCredit ? 300000 : 30000);
+      glmReason = noCredit ? 'Crédit GLM-OCR indisponible.' : 'GLM-OCR est momentanément saturé.';
+    }
+    console.warn('[Cahier OCR] GLM-OCR', response.status, code || 'unknown');
     throw new Error('Le moteur OCR manuscrit est temporairement indisponible. Réessayez dans quelques instants.');
   }
   const payload = await response.json() as unknown;
@@ -105,16 +114,15 @@ async function recognizeImage(image: Buffer) {
   const processed = await sharp(image, { limitInputPixels: 60_000_000 })
     .rotate()
     .flatten({ background: '#ffffff' })
-    .trim({ background: '#ffffff', threshold: 10 })
-    .resize({ width: 2400, height: 3200, fit: 'inside', withoutEnlargement: false })
-    .median(1)
+    .extend({top:12,bottom:12,left:12,right:12,background:'#fff'})
+    .resize({ width: 1800, height: 2400, fit: 'inside', withoutEnlargement: false })
     .grayscale()
     .normalize()
     .sharpen()
     .png()
     .toBuffer();
   const vision = await recognizeWithVision(processed).catch(()=>null);
-  if (vision) return { ...vision, provider: 'google-vision' };
+  if (vision?.text.trim()) return { ...vision, provider: 'google-vision' };
   const local = await recognizeWithTesseract(processed);
   return { ...local, provider: 'tesseract' };
 }
@@ -188,22 +196,22 @@ export async function POST(request: NextRequest) {
 
     await uploadPrivateFile(original, storedPath, file.type || 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
 
+    let warning: string | undefined;
     let result: { text: string; lines: OcrLine[]; confidence: number | null; provider: string };
     if (extractedText) {
-      result = { text: extractedText, lines: textLines(extractedText, 0), confidence: null, provider: 'pdf-text' };
-    } else if (process.env.GLM_API_KEY || process.env.GLM_API_TOKEN) {
+      result = { text: extractedText, lines: textLines(extractedText, 0), confidence: null, provider: isDocx ? 'docx-text' : 'pdf-text' };
+    } else if (pageImages.length && (process.env.GLM_API_KEY || process.env.GLM_API_TOKEN)) {
       try {
+        if (Date.now() < glmResumeAt) throw new Error('GLM-OCR en pause');
+        glmReason = '';
         const signedUrl = await createPrivateFileUrl(storedPath, 180);
         const glm = await recognizeWithGLMOcr(signedUrl);
         if (!glm) throw new Error('GLM-OCR is not configured.');
         result = { ...glm, provider: 'glm-ocr' };
-      } catch (providerError) {
+      } catch {
         console.warn('[Cahier OCR] GLM-OCR unavailable; using the configured fallback OCR provider.');
-        if (!pageImages.length) {
-          await deletePrivateFile(storedPath);
-          throw providerError;
-        }
         try {
+          warning = (glmReason || 'GLM-OCR est indisponible.') + ' Lecture de secours utilisée. Vérifiez les noms et les notes, surtout pour les écritures manuscrites.';
           const fallback = await recognizePages(pageImages);
           result = { ...fallback, provider: `${fallback.provider}-fallback` };
         } catch (fallbackError) {
@@ -222,13 +230,14 @@ export async function POST(request: NextRequest) {
 
     if (!result.text) {
       await deletePrivateFile(storedPath);
-      return NextResponse.json({ error: 'Aucun texte n’a pu être reconnu. Essayez une photo plus nette et bien cadrée.' }, { status: 422 });
+      return NextResponse.json({ error: (warning ? warning + ' ' : '') + 'Aucun texte reconnu. Essayez une photo plus nette ou saisissez les notes manuellement.' }, { status: 422 });
     }
     return NextResponse.json({
       text: result.text.slice(0, 30_000),
       lines: result.lines.slice(0, 1_500),
       confidence: result.confidence === null ? null : Math.round(result.confidence * 10) / 10,
       provider: result.provider,
+      warning,
       sourceDocumentPath: storedPath,
       sourceDocumentName: safeFilename(file.name),
     });

@@ -45,6 +45,7 @@ function getTransporter(): nodemailer.Transporter {
     transporter = nodemailer.createTransport({
       host,
       port,
+      connectionTimeout: 12000, greetingTimeout: 12000, socketTimeout: 20000,
       secure: emailConfigurationStatus().secure,
       auth:
         user
@@ -63,6 +64,7 @@ export interface MailPayload {
   subject: string;
   text?: string;
   html?: string;
+  inlineLogo?: Buffer;
 }
 
 /**
@@ -82,6 +84,10 @@ export async function sendEmail(payload: MailPayload): Promise<boolean> {
       subject: payload.subject,
       text: payload.text,
       html: payload.html,
+      attachments: payload.inlineLogo ? [{
+        filename: 'logo-gradeup.png', content: payload.inlineLogo, contentType: 'image/png',
+        cid: 'logo-gradeup@gradeup', contentDisposition: 'inline',
+      }] : undefined,
     });
     return true;
   } catch (error) {

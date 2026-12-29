@@ -229,7 +229,8 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const userValidation = adminUserCreateSchema.safeParse({
       ...body,
-      dateOfBirth: body?.dateOfBirth ?? body?.birthDate,
+      birthDate: body?.birthDate || undefined,
+      dateOfBirth: body?.dateOfBirth || body?.birthDate || undefined,
     });
     if (!userValidation.success) {
       return NextResponse.json({ error: 'Informations utilisateur invalides.', details: userValidation.error.flatten().fieldErrors }, { status: 400 });
@@ -340,12 +341,12 @@ export async function POST(request: NextRequest) {
       birthDateVal = dob.toISOString();
     }
 
-    // STUDENT : matricule auto-généré MAT-YYYY-XXXX si absent
+    // STUDENT : matricule auto-généré MAT-YYYY-XXXXXXXXXX si absent
     let matriculeVal = matricule || '';
     if (role === 'STUDENT' && !matriculeVal) {
-      matriculeVal = `MAT-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+      matriculeVal = `MAT-${new Date().getFullYear()}-${generateReadableCode('P', 10).slice(2)}`;
       while (await db.user.findFirst({ where: { matricule: matriculeVal } })) {
-        matriculeVal = `MAT-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+        matriculeVal = `MAT-${new Date().getFullYear()}-${generateReadableCode('P', 10).slice(2)}`;
       }
     }
 
@@ -418,6 +419,7 @@ export async function POST(request: NextRequest) {
         } : {}),
         parentId: parentId || null,
         parentCode: parentCodeVal,
+        ...(classId && role === 'STUDENT' && {classEnrollments:{create:{classId}}}),
         isTitulaire: !!isTitulaire,
       },
       include: {
@@ -428,12 +430,10 @@ export async function POST(request: NextRequest) {
       },
     });
 
-    if (classId && role === 'STUDENT') {
-      await db.enrolledClass.create({ data: { userId: user.id, classId } });
-    }
+
 
     // Synchroniser le titulariat (SchoolClass.titulaireId)
-    if (Array.isArray(titulaireClassIds) && titulaireClassIds.filter(Boolean).length > 0) {
+    if (role === 'TEACHER' && Array.isArray(titulaireClassIds) && titulaireClassIds.filter(Boolean).length > 0) {
       const classes = await db.schoolClass.findMany({
         where: { id: { in: titulaireClassIds.filter(Boolean) }, schoolId },
         select: { id: true },
@@ -448,6 +448,7 @@ export async function POST(request: NextRequest) {
     }
 
     const userWithEnrollments = await db.user.findUnique({
+      omit: { password: true },
       where: { id: user.id },
       include: {
         school: true,
@@ -572,10 +573,11 @@ export async function PATCH(request: NextRequest) {
     const user = await db.user.update({
       where: { id: userId },
       data: updateData,
+      omit: {password:true},
       include: {
         school: true,
         classEnrollments: { include: { class: true } },
-        children: true,
+        children: { omit: { password:true } },
       },
     });
 

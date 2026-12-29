@@ -1,7 +1,8 @@
+import { setAuthCookies } from '@/lib/auth/session';
 import {paidCard,cardPayment} from '@/lib/card-validity';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
-import { authenticateRequest } from '@/lib/auth/authenticate';
+import { authenticateRequestActive } from '@/lib/auth/authenticate';
 import { notifyUser } from '@/services/notifications/notificationEngine';
 import { hashPassword, verifyPassword } from '@/lib/password';
 import { assertSchool } from '@/lib/api/rbac';
@@ -13,7 +14,7 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const auth = await authenticateRequest(request);
+    const auth = await authenticateRequestActive(request);
     if (auth.role === 'LECTEUR') {
       return NextResponse.json({ error: 'Le compte Lecteur est en consultation seule.' }, { status: 403 });
     }
@@ -68,7 +69,7 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const auth = await authenticateRequest(request);
+    const auth = await authenticateRequestActive(request);
     if (auth.role === 'LECTEUR') {
       return NextResponse.json({ error: 'Le compte Lecteur est en consultation seule.' }, { status: 403 });
     }
@@ -83,7 +84,7 @@ export async function PUT(
     }
 
     const body = await request.json();
-    const { fullName, email, password, newPassword, oldPassword, role, photoUrl, parentId, isTitulaire, titulaireClassIds, gender, birthDate, specialty, qualification, phone, matricule, postName, address, parentPhone } = body;
+    const { classId, fullName, email, password, newPassword, oldPassword, role, photoUrl, parentId, isTitulaire, titulaireClassIds, gender, birthDate, specialty, qualification, phone, matricule, postName, address, parentPhone } = body;
 
     const existing = await db.user.findUnique({ where: { id } });
     if (!existing) {
@@ -99,6 +100,10 @@ export async function PUT(
     }
 
     // Password change: validate old password
+    const changingPassword = newPassword !== undefined || (isAdmin && password !== undefined);
+    if (changingPassword && (typeof (newPassword ?? password) !== 'string' || (newPassword ?? password).length < 8 || (newPassword ?? password).length > 128)) {
+      return NextResponse.json({ error: 'Utilisez entre 8 et 128 caractères.' }, { status: 400 });
+    }
     if (newPassword !== undefined) {
       if (!oldPassword) {
         return NextResponse.json(
@@ -112,12 +117,7 @@ export async function PUT(
           { status: 401 }
         );
       }
-      if (newPassword.length < 4) {
-        return NextResponse.json(
-          { error: 'Le nouveau mot de passe doit contenir au moins 4 caractères.' },
-          { status: 400 }
-        );
-      }
+
     }
 
     // Self-update : uniquement les champs de profil.
@@ -129,9 +129,22 @@ export async function PUT(
       return NextResponse.json({ error: 'Le rôle Lecteur ou Caissier est géré par son code de confidentialité et ne peut pas être modifié ici.' }, { status: 409 });
     }
 
+    const student = isAdmin && (role ?? existing.role) === 'STUDENT';
+    if (student && classId !== undefined && (!classId || typeof classId !== 'string' ||
+      !await db.schoolClass.count({where:{id:classId,schoolId:auth.schoolId,deletedAt:null}}))) {
+      return NextResponse.json({error:'Classe introuvable dans cette école.'},{status:400});
+    }
+    if (isAdmin && parentId && (!student || typeof parentId !== 'string' ||
+      !await db.user.count({where:{id:parentId,schoolId:auth.schoolId,role:'PARENT',active:true,deletedAt:null}}))) {
+      return NextResponse.json({error:'Parent introuvable dans cette école.'},{status:400});
+    }
     const user = await db.user.update({
       where: { id },
       data: {
+        ...(student && classId && {classEnrollments:{
+          deleteMany:{classId:{not:classId}},
+          connectOrCreate:{where:{userId_classId:{userId:id,classId}},create:{classId}},
+        }}),
         ...(fullName !== undefined && { fullName }),
         ...(photoUrl !== undefined && { photoUrl }),
         ...(gender !== undefined && { gender }),
@@ -142,6 +155,7 @@ export async function PUT(
         ...(postName !== undefined && { postName }),
         ...(address !== undefined && { address }),
         ...(parentPhone !== undefined && { parentPhone }),
+        ...((changingPassword || roleChanged) && {authVersion:{increment:1}}),
         ...(newPassword !== undefined && { password: await hashPassword(newPassword) }),
         ...(isAdmin && email !== undefined && { email }),
         ...(isAdmin && password !== undefined && newPassword === undefined && { password: await hashPassword(password) }),
@@ -161,7 +175,7 @@ export async function PUT(
 
     // Synchroniser le titulariat : un professeur peut être titulaire de plusieurs classes
     // (relie SchoolClass.titulaireId à cet utilisateur) — réservé à l'ADMIN
-    if (isAdmin && titulaireClassIds !== undefined) {
+    if (isAdmin && user.role === 'TEACHER' && titulaireClassIds !== undefined) {
       const targetClasses = Array.isArray(titulaireClassIds) ? titulaireClassIds.filter(Boolean) : [];
       if (targetClasses.length > 0) {
         // Vérifier que toutes les classes appartiennent à la même école
@@ -212,7 +226,9 @@ export async function PUT(
 
     const {password: _password,...safe}=user;
     const confirmed=user.role!=='STUDENT'||!user.school.studentCardPriceCdf||await db.payment.count({where:{...(user.cardId?{...paidCard(auth.schoolId),cardIssuedDate:user.cardIssuedDate}:cardPayment(auth.schoolId,user.school.academicYear)),studentId:user.id}})>0;
-    return NextResponse.json({user:{...safe,cardPaymentConfirmed:confirmed}});
+    const response = NextResponse.json({user:{...safe,cardPaymentConfirmed:confirmed}});
+    if (isSelf && changingPassword && !roleChanged) setAuthCookies(response, user, user.school);
+    return response;
   } catch (err: unknown) {
     return handleApiError(err);
   }
@@ -223,7 +239,7 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const auth = await authenticateRequest(request);
+    const auth = await authenticateRequestActive(request);
     if (auth.role !== 'ADMIN') {
       return NextResponse.json({ error: 'Seul un administrateur peut supprimer des utilisateurs' }, { status: 403 });
     }

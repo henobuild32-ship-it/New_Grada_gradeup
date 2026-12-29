@@ -30,6 +30,7 @@ const nextConfig: NextConfig = {
   output: "standalone",
   serverExternalPackages: ['tesseract.js'],
   outputFileTracingIncludes: {
+    '/api/auth/forgot': ['./public/logo-gradeup-mark.png'],
     '/api/cahier/ocr': [
       './node_modules/@tesseract.js-data/*/4.0.0_best_int/*.traineddata.gz',
       './node_modules/tesseract.js/src/**/*',

@@ -75,6 +75,8 @@ const createClient = () => {
     // local pendant la synchro des grandes écoles. Activer le détail seulement
     // lorsqu'un diagnostic le demande explicitement.
     log: [...prismaLogLevels],
+    // Le champ historique School.password ne doit jamais sortir avec les profils.
+    omit: { school: { password: true } },
     ...(databaseUrl ? { datasources: { db: { url: databaseUrl } } } : {}),
   });
 

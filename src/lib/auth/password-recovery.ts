@@ -17,7 +17,7 @@ export async function findPasswordRecoveryUser(identity: PasswordRecoveryIdentit
   if (isAdminLogin) {
     if (!email) return null;
     const admins = await db.user.findMany({
-      where: { email: { equals: email, mode: 'insensitive' }, role: 'ADMIN', active: true, deletedAt: null },
+      where: { email: { equals: email, mode: 'insensitive' }, role: 'ADMIN', active: true, deletedAt: null, school: { deletedAt: null } },
       include: { school: true },
       take: 2,
     });
@@ -26,7 +26,7 @@ export async function findPasswordRecoveryUser(identity: PasswordRecoveryIdentit
 
   if (email) {
     const users = await db.user.findMany({
-      where: { email: { equals: email, mode: 'insensitive' }, role: { not: 'ADMIN' }, active: true, deletedAt: null },
+      where: { email: { equals: email, mode: 'insensitive' }, role: { not: 'ADMIN' }, active: true, deletedAt: null, school: { deletedAt: null } },
       include: { school: true },
       take: 2,
     });

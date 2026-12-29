@@ -158,7 +158,9 @@ export async function POST(request: NextRequest) {
 
     // === MODE: create-school (Admin creates a school) ===
     if (mode === 'create-school') {
-      if (!requestFullName || !schoolName || !requestEmail || !requestPassword) {
+      if (![requestFullName, schoolName].every(value => typeof value === 'string' && value.trim().length >= 2 && value.length <= 120)
+        || typeof requestEmail !== 'string' || !z.string().email().safeParse(requestEmail.trim()).success
+        || typeof requestPassword !== 'string' || requestPassword.length > 128) {
         return NextResponse.json(
           { error: 'Veuillez remplir tous les champs.' },
           { status: 400 }
@@ -185,32 +187,35 @@ export async function POST(request: NextRequest) {
       const now=new Date();
       const start=now.getUTCFullYear()-(now.getUTCMonth()<8?1:0);
       const academicYear=start+'-'+(start+1);
-      const school = await db.school.create({
-        data: {
-          name: schoolName,academicYear,years:{create:{year:academicYear,status:'OPEN'}},
-          email: normalizedEmail,
-          password: await hashPassword(requestPassword),
-          inviteCode: code,
-        },
-      });
-
       const parentCodeVal = await generateUniqueParentCode();
+      const passwordHash = await hashPassword(requestPassword);
+      const {school, user} = await db.$transaction(async tx => {
+        const school = await tx.school.create({
+          data: {
+            name: schoolName,academicYear,years:{create:{year:academicYear,status:'OPEN'}},
+            email: normalizedEmail,
+            password: '',
+            inviteCode: code,
+          },
+        });
 
-      const user = await db.user.create({
-        data: {
-          schoolId: school.id,
-          fullName: requestFullName,
-          email: normalizedEmail,
-          password: await hashPassword(requestPassword),
-          role: 'ADMIN',
-          parentCode: parentCodeVal,
-        },
-        include: {
-          school: true,
-          classEnrollments: { include: { class: true } },
-        },
+        const user = await tx.user.create({
+          data: {
+            schoolId: school.id,
+            fullName: requestFullName,
+            email: normalizedEmail,
+            password: passwordHash,
+            role: 'ADMIN',
+            parentCode: parentCodeVal,
+          },
+          include: {
+            school: true,
+            classEnrollments: { include: { class: true } },
+          },
+        });
+
+        return {school,user};
       });
-
       const response = NextResponse.json({
         user: formatUser(user, school),
         inviteCode: code,
@@ -283,9 +288,9 @@ export async function POST(request: NextRequest) {
             { status: 400 }
           );
         }
-        matriculeValue = `MAT-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+        matriculeValue = `MAT-${new Date().getFullYear()}-${generateReadableCode('P', 10).slice(2)}`;
         while (await db.user.findFirst({ where: { matricule: matriculeValue } })) {
-          matriculeValue = `MAT-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+          matriculeValue = `MAT-${new Date().getFullYear()}-${generateReadableCode('P', 10).slice(2)}`;
         }
       }
 
@@ -311,7 +316,7 @@ export async function POST(request: NextRequest) {
 
       // Find school by invite code
       const school = await db.school.findUnique({ where: { inviteCode: cleanInviteCode } });
-      if (!school) {
+      if (!school || school.deletedAt) {
         return NextResponse.json(
           { error: 'Code école invalide. Vérifiez le code fourni par votre administrateur.' },
           { status: 404 }
@@ -582,6 +587,6 @@ function formatUser(user: {
       classId: e.classId,
       class: e.class,
     })) || [],
-    children: user.children || [],
+    children: (user.children || []).map(({id, fullName, role}) => ({id, fullName, role})),
   };
 }
