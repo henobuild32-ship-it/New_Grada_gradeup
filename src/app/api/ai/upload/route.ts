@@ -1,3 +1,4 @@
+import { openSchoolPdf } from '@/lib/pdf-reader';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { randomUUID } from 'crypto';
@@ -22,10 +23,10 @@ const ALLOWED_TYPES: Record<string, string> = {
 async function extractText(buffer: Buffer, mimeType: string): Promise<string> {
   try {
     if (mimeType === 'application/pdf') {
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const pdfParse = require('pdf-parse');
-      const data = await pdfParse(buffer);
-      return data.text || '';
+      const parser = await openSchoolPdf(buffer);
+      try {
+        return (await parser.getText()).text.trim();
+      } finally { await parser.destroy(); }
     }
 
     if (mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
@@ -41,10 +42,11 @@ async function extractText(buffer: Buffer, mimeType: string): Promise<string> {
 
     // Extraction OCR pour les images
     if (mimeType.startsWith('image/')) {
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const Tesseract = require('tesseract.js');
-      const result = await Tesseract.recognize(buffer, 'fra');
-      return result.data.text || '';
+      const { createGradeUpWorker } = await import('@/lib/ocr-worker');
+      const worker = await createGradeUpWorker();
+      try {
+        return (await worker.recognize(buffer)).data.text.trim();
+      } finally { await worker.terminate(); }
     }
 
     return '';
@@ -132,7 +134,9 @@ export async function POST(request: NextRequest) {
     const extractedText = await extractText(buffer, file.type);
 
     // Résumé / Description par l'IA (GLM)
-    const summary = await generateSummary(extractedText, file.name, file.type);
+    const summary = extractedText.trim()
+      ? await generateSummary(extractedText, file.name, file.type)
+      : 'Aucun texte lisible. Essayez une photo plus nette ou un PDF contenant du texte.';
 
     // Sauvegarde en base
     const document = await db.aiDocument.create({

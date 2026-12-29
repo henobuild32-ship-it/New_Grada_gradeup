@@ -1,12 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
-import sharp from 'sharp';
-import { PDFParse } from 'pdf-parse';
-import {createGradeUpWorker} from '@/lib/ocr-worker';
+import { openSchoolPdf } from '@/lib/pdf-reader';
 import { authenticateRequestActive, AuthError } from '@/lib/auth/authenticate';
 import { db } from '@/lib/db';
 import { createPrivateFileUrl, deletePrivateFile, uploadPrivateFile } from '@/lib/storage';
-import mammoth from 'mammoth';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -94,6 +91,7 @@ async function recognizeWithGLMOcr(signedUrl: string): Promise<{ text: string; l
 }
 
 async function recognizeWithTesseract(image: Buffer): Promise<{ text: string; lines: OcrLine[]; confidence: number }> {
+  const {createGradeUpWorker} = await import('@/lib/ocr-worker');
   const worker = await createGradeUpWorker();
   try {
     await worker.setParameters({ preserve_interword_spaces: '1', user_defined_dpi: '300' });
@@ -111,6 +109,7 @@ async function recognizeWithTesseract(image: Buffer): Promise<{ text: string; li
 }
 
 async function recognizeImage(image: Buffer) {
+  const {default: sharp} = await import('sharp');
   const processed = await sharp(image, { limitInputPixels: 60_000_000 })
     .rotate()
     .flatten({ background: '#ffffff' })
@@ -171,18 +170,19 @@ export async function POST(request: NextRequest) {
     let pageImages: Buffer[] = [];
     let extractedText = '';
     if (isDocx) {
+      const {default: mammoth} = await import('mammoth');
       const extracted = await mammoth.extractRawText({ buffer: original });
       extractedText = extracted.value.trim();
     } else if (file.type === 'application/pdf') {
-      const parser = new PDFParse({ data: original });
+      const parser = await openSchoolPdf(original);
       try {
         const info = await parser.getInfo();
         if (info.total > MAX_PDF_PAGES) {
           return NextResponse.json({ error: `Le PDF contient ${info.total} pages. Limite : ${MAX_PDF_PAGES} pages par import.` }, { status: 400 });
         }
         const pdfText = await parser.getText({ cellSeparator: ' | ', lineEnforce: true });
-        extractedText = pdfText.text.trim();
-        if (extractedText.length < 30) {
+        extractedText = pdfText.pages.map(page => page.text.trim()).filter(Boolean).join('\n');
+        if (!extractedText) {
           extractedText='';
           const screenshots = await parser.getScreenshot({ scale: 2, imageBuffer: true, imageDataUrl: false });
           pageImages = screenshots.pages.slice(0, MAX_PDF_PAGES).map((page) => Buffer.from(page.data));

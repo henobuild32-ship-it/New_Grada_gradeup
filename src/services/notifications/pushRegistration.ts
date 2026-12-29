@@ -17,7 +17,7 @@ async function timeout<T>(promise:Promise<T>,ms=10000):Promise<T>{
 }
 
 async function api(method:string,body?:object) {
-  const res=await fetch(path,{method,credentials:'include',cache:'no-store',signal:AbortSignal.timeout(method==='PUT'?20000:10000),
+  const res=await fetch(path,{method,credentials:'include',cache:'no-store',signal:AbortSignal.timeout(25000),
     headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
   const data=await res.json().catch(()=>null);
   if(res.status===409 && data?.renew) return data;
@@ -46,8 +46,8 @@ async function register(userId:string,version:number):Promise<PushRegistrationRe
         r=await navigator.serviceWorker.register(worker,{scope:'/',updateViaCache:'none'});
         await navigator.serviceWorker.ready;
       }
-      return r;
-    })())]);
+      return navigator.serviceWorker.ready;
+    })(),20000)]);
     if(!config.enabled) throw new Error('Les alertes push sont désactivées dans vos préférences de compte.');
     const key=bytes(config.publicKey);
     let sub=await timeout(registration.pushManager.getSubscription());
@@ -61,7 +61,12 @@ async function register(userId:string,version:number):Promise<PushRegistrationRe
       if(version!==generation)throw new Error('Session terminée.');
       if(!sub){
         const subscribing=registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
-        sub=await timeout(subscribing,90000);
+        try { sub=await timeout(subscribing,90000); }
+        catch (error) {
+          // Le fournisseur peut finaliser l’inscription après le délai du navigateur.
+          sub=await timeout(registration.pushManager.getSubscription());
+          if(!sub) throw error;
+        }
       }
       if(version!==generation){await sub.unsubscribe();throw new Error('Session terminée.');}
       const saved=await api('POST',{userId,subscription:sub.toJSON(),publicKey:config.publicKey});

@@ -28,10 +28,14 @@ const buildLabel =
 
 const nextConfig: NextConfig = {
   output: "standalone",
-  serverExternalPackages: ['tesseract.js'],
+  serverExternalPackages: ['tesseract.js', 'pdf-parse', '@napi-rs/canvas', 'pdfjs-dist'],
   outputFileTracingIncludes: {
     '/api/auth/forgot': ['./public/logo-gradeup-mark.png'],
-    '/api/cahier/ocr': [
+    '/api/{cahier,ai}/{ocr,upload}': [
+      './node_modules/@napi-rs/canvas/*.js',
+      './node_modules/@napi-rs/canvas-*/**/*.node',
+      './node_modules/pdf-parse/dist/worker/**/*',
+      './node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs',
       './node_modules/@tesseract.js-data/*/4.0.0_best_int/*.traineddata.gz',
       './node_modules/tesseract.js/src/**/*',
       './node_modules/tesseract.js-core/**/*.js',
