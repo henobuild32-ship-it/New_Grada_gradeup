@@ -29,12 +29,16 @@ interface AppState {
   setSidebarOpen: (open: boolean) => void;
 }
 
+// Ignore stale profile/refresh responses when login, logout or a more recent
+// session check has superseded the request.
+let sessionRevision = 0;
 export const useAppStore = create<AppState>()(
   persist(
     (set) => ({
       // Auth - do NOT override currentPage when setting user
       user: null,
       setUser: (user) => {
+        sessionRevision++;
         if(user && typeof window!=='undefined')try{localStorage.removeItem('gradeup-logout-pending');}catch{}
         set({user});
       },
@@ -49,73 +53,52 @@ export const useAppStore = create<AppState>()(
 
       // Session
       hydrateSession: async () => {
+        const revision = ++sessionRevision;
         let logoutPending=false;
         try{logoutPending=typeof window!=='undefined' && Boolean(localStorage.getItem('gradeup-logout-pending'));}catch{}
         if(logoutPending){
           set({user:null,currentPage:'auth',chatMessages:{}});
           try {
             const r=await fetch('/api/auth/logout',{method:'POST',signal:AbortSignal.timeout(5000)});
-            if(r.ok)localStorage.removeItem('gradeup-logout-pending');
+            if(revision === sessionRevision && r.ok)localStorage.removeItem('gradeup-logout-pending');
           }catch{}
           return;
         }
-        const storedUser = useAppStore.getState().user;
         try {
-          const res = await fetch('/api/auth/me', { credentials: 'include' });
-          if (res.ok) {
-            const data = await res.json();
-            if (data.user) {
-              set({ user: data.user });
-              // Restore user's last page instead of showing auth screen
-              const stored = useAppStore.getState().currentPage;
-              if (!stored || stored === 'auth') {
-                const dashMap: Record<string, string> = {
-                  ADMIN: 'admin-dashboard',
-                  TEACHER: 'teacher-dashboard',
-                  STUDENT: 'student-dashboard',
-                  PARENT: 'parent-dashboard',
-                  CAISSIER: 'caisse',
-                  LECTEUR: 'reader-dashboard',
-                };
-                set({ currentPage: (dashMap[data.user.role] || 'admin-dashboard') as any });
-              }
+          const response = await fetch('/api/auth/me', { credentials:'include' });
+          const profile = response.ok ? await response.json() : null;
+          if (revision !== sessionRevision) return;
+          let user: UserInfo | undefined = profile?.user;
+          if (!user) {
+            const refreshed = await fetch('/api/auth/refresh', { method:'POST', credentials:'include' });
+            if (revision !== sessionRevision) return;
+            if (refreshed.status === 401) {
+              // Keep drafts and the outbox for the next login.
+              set({ user:null, currentPage:'auth' });
               return;
             }
+            if (!refreshed.ok) return;
+            user = (await refreshed.json()).user;
           }
-          const refreshed = await fetch('/api/auth/refresh', { method: 'POST', credentials: 'include' });
-          if (refreshed.ok) {
-            const data = await refreshed.json();
-            if (data.user) {
-              set({ user: data.user });
-              const stored = useAppStore.getState().currentPage;
-              if (!stored || stored === 'auth') {
-                const dashMap: Record<string, string> = {
-                  ADMIN: 'admin-dashboard',
-                  TEACHER: 'teacher-dashboard',
-                  STUDENT: 'student-dashboard',
-                  PARENT: 'parent-dashboard',
-                  CAISSIER: 'caisse',
-                  LECTEUR: 'reader-dashboard',
-                };
-                set({ currentPage: (dashMap[data.user.role] || 'admin-dashboard') as any });
-              }
-            }
-          } else if (refreshed.status === 401) {
-            // Expired login: return to sign-in without purging local drafts/outbox.
-            set({ user: null, currentPage: 'auth' });
-          } else if (storedUser) {
-            // A temporary server failure must not be mistaken for a logged-out user.
-            set({ user: storedUser });
-          }
+          if (!user || revision !== sessionRevision) return;
+          const previous = useAppStore.getState();
+          const changed = previous.user?.id !== user.id;
+          const dashboards: Record<string, PageView> = {
+            ADMIN:'admin-dashboard', TEACHER:'teacher-dashboard', STUDENT:'student-dashboard',
+            PARENT:'parent-dashboard', CAISSIER:'caisse', LECTEUR:'reader-dashboard',
+          };
+          set({
+            user,
+            ...(changed ? { activeMeetingId:null, chatMessages:{} } : {}),
+            ...(!previous.currentPage || previous.currentPage === 'auth' || changed
+              ? { currentPage: dashboards[user.role] || 'admin-dashboard' } : {}),
+          });
         } catch {
-          // Network/server failure is not proof that the login expired. Keep
-          // the cached identity so the app remains usable while connectivity returns.
-          if (storedUser) {
-            set({ user: storedUser });
-          }
+          // A network outage must not erase the existing offline identity.
         }
       },
       logout: async () => {
+        sessionRevision++;
         try{localStorage.setItem('gradeup-logout-pending','1');}catch{}
         try {
           const {detachDevice}=await import('@/services/notifications/pushRegistration');

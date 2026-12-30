@@ -6,6 +6,7 @@ export function installAuthenticatedFetchRecovery() {
   if (target.__gradeUpFetchRecovery) return target.__gradeUpFetchRecovery;
 
   const nativeFetch = window.fetch.bind(window);
+  let revision = 0;
   let refreshInFlight: Promise<boolean> | null = null;
   const publicAuthPaths = new Set([
     '/api/auth/login',
@@ -19,18 +20,20 @@ export function installAuthenticatedFetchRecovery() {
 
   const refreshSession = () => {
     if (!refreshInFlight) {
+      const started = revision;
       refreshInFlight = nativeFetch('/api/auth/refresh', {
         method: 'POST',
         credentials: 'same-origin',
       })
         .then((response) => {
+          if (revision !== started) return false;
           if (response.status === 401) {
             window.dispatchEvent(new Event('gradeup-session-expired'));
           }
           return response.ok;
         })
         .catch(() => false)
-        .finally(() => { refreshInFlight = null; });
+        .finally(() => { if (revision === started) refreshInFlight = null; });
     }
     return refreshInFlight;
   };
@@ -44,15 +47,22 @@ export function installAuthenticatedFetchRecovery() {
     }
 
     const url = new URL(request.url, window.location.origin);
+    if (url.origin === window.location.origin && ['/api/auth/login','/api/auth/register','/api/auth/logout'].includes(url.pathname)) {
+      // Never replay an old account's request with a new account's cookies.
+      revision++;
+      refreshInFlight = null;
+      return nativeFetch(request);
+    }
     if (url.origin !== window.location.origin || publicAuthPaths.has(url.pathname)) {
       return nativeFetch(request);
     }
 
+    const started = revision;
     const retryRequest = request.clone();
     const response = await nativeFetch(request);
     if (response.status !== 401 || !url.pathname.startsWith('/api/')) return response;
 
-    if (!(await refreshSession())) return response;
+    if (started !== revision || !(await refreshSession()) || started !== revision) return response;
     return nativeFetch(retryRequest);
   };
 
