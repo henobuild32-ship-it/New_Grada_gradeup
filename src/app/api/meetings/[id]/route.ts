@@ -45,7 +45,10 @@ export async function GET(
       throw new ApiError('Accès refusé : vous n’êtes pas autorisé à consulter cette réunion.', 403, 'MEMBER_FORBIDDEN');
     }
 
-    return NextResponse.json({ meeting });
+    const admitted = meeting.participants.some(p => p.userId === auth.userId && p.status === 'approved');
+    return NextResponse.json({ meeting: admitted ? meeting : {
+      ...meeting, roomUrl:'', recordings:[], participants:meeting.participants.filter(p => p.userId === auth.userId),
+    } });
   } catch (error) {
     return handleApiError(error);
   }

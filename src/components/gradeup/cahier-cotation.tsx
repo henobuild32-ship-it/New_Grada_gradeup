@@ -1,6 +1,6 @@
 'use client';
 
-import {scoreFromOcrLine} from '@/lib/ocr-score';
+import {scoreFromOcrLine,scoreFromOcrCell} from '@/lib/ocr-score';
 
 /**
  * CahierCotation
@@ -93,6 +93,7 @@ interface Evaluation {
 }
 
 interface OcrReviewRow {
+  lineIndex?: number;
   id: string;
   studentId: string;
   sourceName: string;
@@ -110,7 +111,9 @@ interface OcrImportResult {
   text: string;
   confidence: number | null;
   provider: string;
-  lines: Array<{ text: string; confidence: number }>;
+  column?: number;
+  tenths?: boolean;
+  lines: Array<{ text: string; confidence: number; top?: number; bottom?: number; cells?: Array<{text:string; confidence:number}> }>;
   classId: string;
   courseId: string;
   period: string;
@@ -195,6 +198,9 @@ export default function CahierCotation() {
   const [ocrRows, setOcrRows] = useState<OcrReviewRow[]>([]);
   const [ocrTitle, setOcrTitle] = useState('');
   const [ocrMaxScore, setOcrMaxScore] = useState('20');
+  const [ocrPreview, setOcrPreview] = useState('');
+  useEffect(() => () => { if (ocrPreview) URL.revokeObjectURL(ocrPreview); }, [ocrPreview]);
+  const columnCount = ocrResult?.lines.reduce((n,line) => Math.max(n,line.cells?.length || 0),0) || 0;
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const documentInputRef = useRef<HTMLInputElement>(null);
   const ocrDraftKey = user?.schoolId && user.id && (ocrResult?.classId || selectedClassId) && (ocrResult?.courseId || selectedCourseId)
@@ -210,7 +216,7 @@ export default function CahierCotation() {
       if (!draft.result || !Array.isArray(draft.rows)) return;
       setOcrResult(draft.result);
       setOcrRows(draft.rows.map((row, index) => ({ ...row, id: row.id || `saved-${index}`, sourceName: row.sourceName || '' })));
-      setOcrTitle(draft.title || 'Évaluation importée');
+      setOcrTitle(draft.title ?? 'Évaluation importée');
       setOcrMaxScore(draft.maxScore || '20');
       if (draft.period) setSelectedPeriod(draft.period);
       if (draft.result.schoolYearId) setSelectedSchoolYearId(draft.result.schoolYearId);
@@ -222,8 +228,12 @@ export default function CahierCotation() {
   }, [ocrDraftKey, ocrResult]);
 
   useEffect(() => {
-    if (!ocrDraftKey || !ocrResult || !ocrRows.length) return;
-    localStorage.setItem(ocrDraftKey, JSON.stringify({ result: ocrResult, rows: ocrRows, title: ocrTitle, maxScore: ocrMaxScore, period: selectedPeriod }));
+    if (!ocrDraftKey || !ocrResult) return;
+    try {
+      localStorage.setItem(ocrDraftKey, JSON.stringify({ result: ocrResult, rows: ocrRows, title: ocrTitle, maxScore: ocrMaxScore, period: ocrResult.period }));
+    } catch {
+      toast.error('Espace insuffisant pour garder ce brouillon. Gardez cette fenêtre ouverte.', { id:'ocr-storage' });
+    }
   }, [ocrDraftKey, ocrResult, ocrRows, ocrTitle, ocrMaxScore, selectedPeriod]);
 
   // Offline status & unsaved changes
@@ -586,6 +596,7 @@ export default function CahierCotation() {
       if (file && students.length === 0) toast.error('Chargez d’abord la liste des élèves de la classe.');
       return;
     }
+    if (ocrResult && !window.confirm('Remplacer le brouillon en cours par ce nouveau document ?')) return;
     setOcrBusy(true);
     try {
       const formData = new FormData();
@@ -613,27 +624,25 @@ export default function CahierCotation() {
       const maxValue = Number(ocrMaxScore) || 20;
       const rows: OcrReviewRow[] = [];
 
-      for (const line of result.lines || []) {
-        const score = scoreFromOcrLine(line.text, maxValue);
-        if (score === undefined) continue;
+      for (const [lineIndex,line] of result.lines.entries()) {
+        const score = line.cells ? undefined : scoreFromOcrLine(line.text, maxValue);
         const sourceName = line.text.replace(/\d+(?:[.,]\d+)?/g, ' ').replace(/[|:;=+\-_/\\]+/g, ' ').trim();
         const lineName = normalizeOcrName(sourceName);
         const candidates: Array<{ id: string; ratio: number }> = [];
         for (const { student, normalized } of names) {
-          if (used.has(student.id)) continue;
           const tokens = normalized.split(' ').filter((token) => token.length > 1);
-          const matches = tokens.filter((token) => lineName.includes(token)).length;
+          const matches = tokens.filter((token) => lineName.split(' ').includes(token)).length;
           const ratio = tokens.length ? matches / tokens.length : 0;
           if (ratio >= 0.6) candidates.push({ id: student.id, ratio });
         }
         candidates.sort((a, b) => b.ratio - a.ratio);
         const best = candidates[0];
         const uniqueBest = best && (candidates.length === 1 || best.ratio > candidates[1].ratio);
-        const studentId = uniqueBest ? best.id : '';
+        const studentId = uniqueBest && !used.has(best.id) ? best.id : '';
         if (studentId) used.add(studentId);
         rows.push({
-          id: crypto.randomUUID(), studentId, sourceName, suggestedScore: String(score), score: String(score),
-          sourceLine: line.text, confidence: line.confidence || result.confidence || 0, confirmed: false,
+          id: crypto.randomUUID(), lineIndex, studentId, sourceName, suggestedScore: String(score ?? ''), score: String(score ?? ''),
+          sourceLine: line.text, confidence: line.confidence ?? result.confidence ?? 0, confirmed: false,
         });
       }
 
@@ -642,6 +651,7 @@ export default function CahierCotation() {
         rows.push({ id: crypto.randomUUID(), studentId: student.id, sourceName: '', suggestedScore: '', score: '', sourceLine: '', confidence: 0, confirmed: false });
       }
 
+      setOcrPreview(file.type.startsWith('image/') ? URL.createObjectURL(file) : '');
       setOcrResult(result);
       setOcrTitle(file.name.replace(/\.[^.]+$/, '').slice(0, 80) || 'Évaluation importée');
       setOcrRows(rows);
@@ -660,7 +670,19 @@ export default function CahierCotation() {
     }
   };
 
-  const handleSaveOcrImport = async () => {
+  const selectOcrColumn = (column: number, maximum: number, tenths = !!ocrResult?.tenths) => {
+    if (!ocrResult) return;
+    setOcrResult({ ...ocrResult, column, tenths });
+    setOcrRows(current => current.map(row => {
+      const cells = row.lineIndex === undefined ? undefined : ocrResult.lines[row.lineIndex]?.cells;
+      if (!cells) return row;
+      const cell = cells[column];
+      const suggestion = String(scoreFromOcrCell(cell?.text || '', maximum, tenths) ?? '');
+      return { ...row, score: suggestion, suggestedScore: suggestion, confirmed: false, confidence: cell?.confidence ?? 0 };
+    }));
+  };
+
+  const handleSaveOcrImport = async (keepForNextColumn = false) => {
     if (!user || !ocrResult || !ocrTitle.trim()) return;
     const maxScore = Number(ocrMaxScore);
     if (!Number.isFinite(maxScore) || maxScore <= 0) {
@@ -707,7 +729,7 @@ export default function CahierCotation() {
           sourceDocumentPath: ocrResult.sourceDocumentPath,
           sourceDocumentName: ocrResult.sourceDocumentName,
           ocrSourceText: ocrResult.text,
-          ocrCorrections: ocrRows.map((row) => ({
+          ocrCorrections: ocrRows.filter(row => row.confirmed || row.sourceLine || row.score).map((row) => ({
             studentId: row.studentId,
             sourceName: row.sourceName,
             sourceLine: row.sourceLine,
@@ -721,9 +743,17 @@ export default function CahierCotation() {
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.error || 'Impossible d’enregistrer l’évaluation.');
       toast.success(`Évaluation enregistrée avec ${Object.keys(marks).length} note(s) validée(s).`);
+      if (keepForNextColumn && columnCount) {
+        setOcrResult({ ...ocrResult, column: -1, tenths: false });
+        setOcrTitle('');
+        setOcrRows(rows => rows.map(row => ({ ...row, score:'', suggestedScore:'', confirmed:false })));
+        await fetchData();
+        return;
+      }
       if (ocrDraftKey) localStorage.removeItem(ocrDraftKey);
       setOcrOpen(false);
       setOcrResult(null);
+      setOcrPreview('');
       setOcrRows([]);
       await fetchData();
     } catch (error) {
@@ -1050,7 +1080,7 @@ export default function CahierCotation() {
                 disabled={!selectedCourseId || students.length === 0 || ocrBusy}
                 className="gap-1.5"
               >
-                <FileUp className="w-3.5 h-3.5" /> Importer un cahier de cotation
+                {ocrBusy ? <><RefreshCw className="size-4 animate-spin" /><span role="status">Lecture du cahier…</span></> : <><FileUp className="size-4" /> Importer un cahier de cotation</>}
               </Button>
             </div>
           )}
@@ -1448,13 +1478,13 @@ export default function CahierCotation() {
       <Dialog open={ocrOpen} onOpenChange={(open) => {
         setOcrOpen(open);
       }}>
-        <DialogContent className="max-h-[92vh] max-w-5xl overflow-y-auto">
+        <DialogContent className="max-h-[92dvh] min-w-0 overflow-y-auto p-3 sm:max-w-5xl sm:p-6 [&>*]:min-w-0">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <ScanText className="h-5 w-5 text-emerald-600" /> Vérifier les notes reconnues
             </DialogTitle>
             <DialogDescription>
-              L’OCR propose des notes à partir du document. Chaque ligne reste non validée jusqu’à votre confirmation; les valeurs incertaines doivent être corrigées manuellement.
+              Comparez les notes au cahier, puis cochez les lignes à enregistrer. Les autres lignes seront ignorées.
             </DialogDescription>
           </DialogHeader>
 
@@ -1467,15 +1497,50 @@ export default function CahierCotation() {
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="ocr-max-score">Note maximale</Label>
-                  <Input id="ocr-max-score" type="number" min="1" step="0.5" value={ocrMaxScore} onChange={(event) => setOcrMaxScore(event.target.value)} />
+                  <Input id="ocr-max-score" type="number" min="1" step="0.5" value={ocrMaxScore} onChange={(event) => {
+                    setOcrMaxScore(event.target.value);
+                    setOcrRows(rows => rows.map(row => ({ ...row, confirmed:false })));
+                  }} />
                 </div>
-                <p className="text-xs text-muted-foreground sm:col-span-2">
+                {columnCount > 0 && <label className="min-w-0 space-y-1 text-sm font-medium sm:col-span-2">
+                  Colonne des notes
+                  <select className="mt-1 block min-h-11 w-full rounded-md border bg-background px-2"
+                    value={ocrResult.column ?? -1}
+                    onChange={event => {
+                      if (ocrRows.some(row => row.confirmed || row.score !== row.suggestedScore) &&
+                          !window.confirm('Remplacer les notes du tableau par celles de la nouvelle colonne et les vérifier à nouveau ?')) return;
+                      selectOcrColumn(Number(event.target.value), Number(ocrMaxScore));
+                    }}>
+                    <option value="-1">Choisissez la colonne à importer</option>
+                    {Array.from({length:columnCount}, (_,i) => <option key={i} value={i}>
+                      {i+1} · {ocrResult.lines.map(line => line.cells?.[i]?.text).filter(Boolean).slice(0,3).join(' / ') || 'Vide'}
+                    </option>)}
+                  </select>
+                </label>}
+                {ocrResult.column !== undefined && ocrResult.column >= 0 && (
+                  <label className="flex items-start gap-2 text-sm sm:col-span-2">
+                    <input type="checkbox" className="mt-1 size-4 shrink-0" checked={!!ocrResult.tenths}
+                      onChange={event => {
+                        if (ocrRows.some(row => row.confirmed || row.score !== row.suggestedScore) &&
+                            !window.confirm('Remplacer les notes corrigées du tableau et les vérifier à nouveau ?')) return;
+                        selectOcrColumn(ocrResult.column!, Number(ocrMaxScore), event.target.checked);
+                      }} />
+                    <span>Format fixe de 0,0 à 9,9 uniquement
+                      <span className="block text-xs text-muted-foreground">Si toutes les notes ont un chiffre avant et après la virgule, lire « 75 » comme « 7,5 ». Les autres formats restent à saisir.</span>
+                    </span>
+                  </label>
+                )}
+                <p className="break-words text-xs text-muted-foreground sm:col-span-2">
                   {ocrResult.warning && <span role="status" className="mb-2 block rounded-md bg-amber-50 p-3 text-amber-950">{ocrResult.warning}</span>}
                   {ocrResult.sourceDocumentName} · {ocrResult.provider} · {ocrResult.confidence === null ? (ocrResult.provider === 'pdf-text' ? 'Texte PDF natif' : 'Confiance non fournie par le moteur') : `Confiance OCR moyenne : ${Math.round(ocrResult.confidence)} %`} · {classes.find((item) => item.id === ocrResult.classId)?.name} · {courses.find((item) => item.id === ocrResult.courseId)?.name} · {ocrResult.period} · {schoolYears.find((year) => year.id === ocrResult.schoolYearId)?.year}
                 </p>
               </div>
 
-              <div className="overflow-x-auto rounded-lg border">
+              {ocrPreview && <details className="rounded-lg border p-3 text-sm">
+                <summary className="cursor-pointer font-medium">Voir la photo complète</summary>
+                <img className="mt-2 w-full" src={ocrPreview} alt="Photo du cahier à vérifier" />
+              </details>}
+              <div className="rounded-lg border max-md:[&_table]:block max-md:[&_tbody]:block max-md:[&_thead]:hidden max-md:[&_tr]:grid max-md:[&_tr]:grid-cols-[minmax(0,1fr)_auto_auto] max-md:[&_tr]:p-2 max-md:[&_td]:block max-md:[&_td]:min-w-0 [&_td]:whitespace-normal">
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -1488,10 +1553,11 @@ export default function CahierCotation() {
                   </TableHeader>
                   <TableBody>
                     {ocrRows.map((row) => {
+                      const line = row.lineIndex === undefined ? undefined : ocrResult.lines[row.lineIndex];
                       const student = ocrResult.studentRoster.find((item) => item.id === row.studentId);
                       return (
                         <TableRow key={row.id}>
-                          <TableCell className="min-w-56">
+                          <TableCell className="max-md:col-span-full md:min-w-48">
                             <select
                               className="min-h-10 w-full rounded-md border bg-background px-2 text-sm"
                               value={row.studentId}
@@ -1516,11 +1582,24 @@ export default function CahierCotation() {
                             />
                             {row.suggestedScore !== '' && <span className="mt-1 block text-xs text-muted-foreground">Suggestion : {row.suggestedScore}/{ocrMaxScore}</span>}
                           </TableCell>
-                          <TableCell className="max-w-sm text-xs text-muted-foreground">
+                          <TableCell className="text-xs text-muted-foreground max-md:order-first max-md:col-span-full md:max-w-sm">
+                            {ocrPreview && line?.top !== undefined && line.bottom !== undefined && (
+                              <div className="mb-2 overflow-x-auto rounded border bg-white">
+                                <div className="relative min-w-[38rem] overflow-hidden" style={{ height: 'auto' }}>
+                                  <img src={ocrPreview} className="block w-full" alt="Ligne du cahier original"
+                                    onLoad={event => {
+                                      const img = event.currentTarget;
+                                      const ratio = img.naturalHeight / img.naturalWidth;
+                                      img.style.marginTop = '-' + (line.top! * ratio * 100) + '%';
+                                      img.style.marginBottom = '-' + ((1 - line.bottom!) * ratio * 100) + '%';
+                                    }} />
+                                </div>
+                              </div>
+                            )}
                             {row.sourceLine ? <>
                               <Input className="mb-2" value={row.sourceName} placeholder="Nom reconnu (corrigeable)" onChange={(event) => setOcrRows((current) => current.map((item) => item.id === row.id ? { ...item, sourceName: event.target.value, confirmed: false } : item))} />
                               <span className="block break-words">{row.sourceLine}</span>
-                              {ocrResult.confidence !== null && <span className={row.confidence < 60 ? 'text-amber-700' : ''}>Confiance ligne : {Math.round(row.confidence)} %</span>}
+                              {ocrResult.confidence !== null && <span className={row.confidence < 60 ? 'text-amber-700' : ''}>{row.confidence < 70 || !row.score ? 'À vérifier' : 'Confiance OCR'} · {Math.round(row.confidence)} %</span>}
                             </> : <Input value={row.sourceName} placeholder="Nom de l’élève (optionnel)" onChange={(event) => setOcrRows((current) => current.map((item) => item.id === row.id ? { ...item, sourceName: event.target.value } : item))} />}
                           </TableCell>
                           <TableCell className="text-center">
@@ -1528,7 +1607,7 @@ export default function CahierCotation() {
                               <input
                                 type="checkbox"
                                 checked={row.confirmed}
-                                disabled={!row.studentId || !row.score.trim()}
+                                disabled={!row.studentId || !row.score.trim() || Number(row.score) < 0 || Number(row.score) > Number(ocrMaxScore)}
                                 onChange={(event) => setOcrRows((current) => current.map((item) => item.id === row.id ? { ...item, confirmed: event.target.checked } : item))}
                               />
                               Validée
@@ -1556,9 +1635,11 @@ export default function CahierCotation() {
             </div>
           )}
 
-          <DialogFooter className="gap-2 sm:justify-between">
+          <DialogFooter className="flex-wrap gap-2 sm:justify-between">
             <Button variant="outline" onClick={() => setOcrOpen(false)} disabled={ocrSaving}>Garder en brouillon</Button>
-            <Button onClick={handleSaveOcrImport} disabled={ocrSaving || !ocrResult || !ocrTitle.trim()} className="gap-2 bg-emerald-600 text-white hover:bg-emerald-700">
+            {columnCount > 1 && <Button variant="outline" disabled={ocrSaving || !ocrTitle.trim() || !ocrRows.some(row => row.confirmed)}
+              className="h-auto whitespace-normal py-2" onClick={() => void handleSaveOcrImport(true)}>Enregistrer et lire une autre colonne</Button>}
+            <Button onClick={() => void handleSaveOcrImport()} disabled={ocrSaving || !ocrResult || !ocrTitle.trim() || !ocrRows.some(row => row.confirmed)} className="h-auto whitespace-normal py-2 gap-2 bg-emerald-600 text-white hover:bg-emerald-700">
               {ocrSaving ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
               {ocrSaving ? 'Enregistrement…' : 'Enregistrer les notes validées'}
             </Button>

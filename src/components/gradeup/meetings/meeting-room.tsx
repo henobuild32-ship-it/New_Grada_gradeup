@@ -38,6 +38,8 @@ export default function MeetingRoom() {
   const [isHost, setIsHost] = useState(false);
   const [loading, setLoading] = useState(true);
   const [joined, setJoined] = useState(false);
+  const [videoFailed, setVideoFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const apiRef = useRef<any>(null);
@@ -104,7 +106,7 @@ export default function MeetingRoom() {
 
   // Live meeting chat over a Supabase Realtime broadcast channel (no DB needed).
   useEffect(() => {
-    if (!activeMeetingId || !user || !supabase) return;
+    if (!activeMeetingId || !user || !supabase || myStatus !== 'approved') return;
     const channelName = `meeting-chat-${activeMeetingId}`;
     const channel = supabase
       .channel(channelName)
@@ -116,7 +118,7 @@ export default function MeetingRoom() {
     return () => {
       supabase?.removeChannel(channel);
     };
-  }, [activeMeetingId, user]);
+  }, [activeMeetingId, user, myStatus]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -157,9 +159,8 @@ export default function MeetingRoom() {
       const data = await res.json();
       if (res.ok) {
         setMyStatus(data.participant.status);
-        if (data.participant.status === 'approved') {
-          setJoined(true);
-        } else {
+        if (data.participant.status === 'approved') await fetchMeeting();
+        if (data.participant.status !== 'approved') {
           toast.info('Vous êtes dans la salle d\'attente. L\'organisateur va vous admettre.');
         }
       } else if (res.status === 423) {
@@ -170,40 +171,39 @@ export default function MeetingRoom() {
     } catch {
       toast.error('Erreur de connexion.');
     }
-  }, [activeMeetingId, user, meeting]);
-
-  useEffect(() => {
-    if (myStatus === 'approved' && !joined && meeting && containerRef.current) {
-      let cancelled = false;
-      loadJitsiScript()
-        .then(() => {
-          if (cancelled || !containerRef.current) return;
-          const api = createJitsiMeeting({
-            roomName: getJitsiRoomName(meeting.roomUrl),
-            parentNode: containerRef.current,
-            displayName: user?.fullName || 'Participant',
-            avatarUrl: user?.photoUrl,
-            onLeave: () => leaveMeeting(),
-          });
-          apiRef.current = api;
-          setJoined(true);
-        })
-        .catch(() => toast.error('Impossible de charger la visioconférence.'));
-      return () => {
-        cancelled = true;
-        apiRef.current?.dispose();
-        apiRef.current = null;
-      };
-    }
-  }, [myStatus, joined, meeting, user]);
+  }, [activeMeetingId, user, meeting, fetchMeeting]);
 
   const leaveMeeting = useCallback(() => {
-    apiRef.current?.dispose();
-    apiRef.current = null;
     setJoined(false);
     setActiveMeeting(null);
     setCurrentPage('meetings');
   }, [setActiveMeeting, setCurrentPage]);
+
+  // The participant list changes on every poll. Only a new room or a change of
+  // admission should tear down the iframe, never a refresh of the same meeting.
+  const roomUrl = meeting?.status === 'ended' ? '' : meeting?.roomUrl;
+  useEffect(() => {
+    if (myStatus !== 'approved' || !roomUrl || !containerRef.current) return;
+    let cancelled = false;
+    setVideoFailed(false);
+    setJoined(false);
+    loadJitsiScript().then(() => {
+      if (cancelled || !containerRef.current) return;
+      apiRef.current = createJitsiMeeting({
+        roomName: getJitsiRoomName(roomUrl),
+        parentNode: containerRef.current,
+        displayName: user?.fullName || 'Participant',
+        avatarUrl: user?.photoUrl,
+        onLeave: () => { if (!cancelled) leaveMeeting(); },
+      });
+      setJoined(true);
+    }).catch(() => { if (!cancelled) setVideoFailed(true); });
+    return () => {
+      cancelled = true;
+      apiRef.current?.dispose();
+      apiRef.current = null;
+    };
+  }, [myStatus, roomUrl, user?.fullName, user?.photoUrl, leaveMeeting, retry]);
 
   const toggleMute = () => {
     apiRef.current?.executeCommand('toggleAudio');
@@ -274,7 +274,8 @@ export default function MeetingRoom() {
     );
   }
 
-  const pending = myStatus === 'pending' || (myStatus === 'none' && !joined);
+  if (meeting.status === 'ended') return <div className="p-8 text-center">Réunion terminée. <Button onClick={leaveMeeting}>Retour</Button></div>;
+  const pending = myStatus === 'pending' || myStatus === 'none';
   const rejected = myStatus === 'rejected' || myStatus === 'removed';
 
   if (rejected) {
@@ -288,7 +289,7 @@ export default function MeetingRoom() {
     );
   }
 
-  if (pending && !joined) {
+  if (pending) {
     return (
       <div className="p-8 flex flex-col items-center justify-center text-center min-h-[60vh]">
         <div className="w-20 h-20 rounded-full bg-blue-100 flex items-center justify-center mb-4 animate-pulse">
@@ -296,10 +297,10 @@ export default function MeetingRoom() {
         </div>
         <h2 className="text-xl font-semibold">Salle d'attente</h2>
         <p className="text-muted-foreground mt-1 max-w-sm">
-          Vous avez demandé à rejoindre <strong>{meeting.title}</strong>. L'organisateur va vous admettre sous peu.
+          <strong>{meeting.title}</strong> · {myStatus === 'pending' ? 'Demande envoyée. En attente de votre admission.' : 'Demandez à l’organisateur de vous admettre.'}
         </p>
         <div className="flex gap-2 mt-6">
-          <Button onClick={join} className="bg-blue-600 hover:bg-blue-700">
+          <Button disabled={myStatus === 'pending'} onClick={join} className="bg-blue-600 hover:bg-blue-700">
             <UserPlus className="w-4 h-4 mr-2" /> Demander à rejoindre
           </Button>
           <Button variant="outline" onClick={() => { setActiveMeeting(null); setCurrentPage('meetings'); }}>
@@ -315,7 +316,7 @@ export default function MeetingRoom() {
 
   return (
     <div className="flex flex-col h-[calc(100vh-2rem)] p-2 gap-2">
-      <div className="flex items-center justify-between px-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-2">
         <div className="flex items-center gap-2">
           <Button variant="ghost" size="sm" onClick={() => setCurrentPage('meetings')}>
             <ChevronLeft className="w-4 h-4" /> Retour
@@ -346,12 +347,22 @@ export default function MeetingRoom() {
         </div>
       </div>
 
+      {isHost && waitingParticipants.length > 0 && <div className="max-h-32 overflow-auto md:hidden">
+        {waitingParticipants.map(p => <div key={p.id} className="flex items-center gap-2 p-1">
+          <span className="min-w-0 flex-1 truncate">{p.fullName}</span>
+          <Button size="sm" onClick={() => hostAction('approve',p.id)}>Admettre</Button>
+          <Button size="sm" variant="outline" onClick={() => hostAction('reject',p.id)}>Refuser</Button>
+        </div>)}
+      </div>}
       <div className="flex flex-1 gap-2 min-h-0">
         <div className="flex-1 bg-black rounded-lg overflow-hidden relative min-h-0">
           <div ref={containerRef} className="w-full h-full" />
           {!joined && (
             <div className="absolute inset-0 flex items-center justify-center text-white/70">
-              Connexion à la visioconférence…
+              {videoFailed ? <div className="p-4 text-center">
+                <p role="alert" className="mb-2">La visioconférence n’a pas pu démarrer.</p>
+                <Button variant="secondary" onClick={() => setRetry(n => n+1)}>Réessayer</Button>
+              </div> : 'Connexion à la visioconférence…'}
             </div>
           )}
         </div>
@@ -371,10 +382,10 @@ export default function MeetingRoom() {
                     <div key={p.id} className="flex items-center justify-between gap-1 py-1">
                       <span className="truncate">{p.fullName}</span>
                       <div className="flex gap-1">
-                        <Button size="icon" className="h-6 w-6" onClick={() => hostAction('approve', p.id)}>
+                        <Button size="icon" aria-label="Admettre" className="h-8 w-8" onClick={() => hostAction('approve', p.id)}>
                           <Check className="w-3 h-3" />
                         </Button>
-                        <Button size="icon" variant="ghost" className="h-6 w-6 text-red-500" onClick={() => hostAction('reject', p.id)}>
+                        <Button size="icon" variant="ghost" aria-label="Refuser" className="h-8 w-8 text-red-500" onClick={() => hostAction('reject', p.id)}>
                           <X className="w-3 h-3" />
                         </Button>
                       </div>

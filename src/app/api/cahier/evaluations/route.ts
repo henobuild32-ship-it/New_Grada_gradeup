@@ -1,3 +1,4 @@
+import { confirmedOcrMarks } from '@/lib/ocr-score';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { authenticateRequestActive, AuthError } from '@/lib/auth/authenticate';
@@ -162,6 +163,9 @@ export async function POST(request: NextRequest) {
     }
     if (ocrCorrections !== undefined && (!Array.isArray(ocrCorrections) || ocrCorrections.length > 500)) {
       return NextResponse.json({ error: 'Les corrections OCR sont invalides.' }, { status: 400 });
+    }
+    if (sourceDocumentPath && !confirmedOcrMarks(marks || {}, ocrCorrections)) {
+      return NextResponse.json({ error: 'Confirmez chaque note importée et son élève avant de continuer.' }, { status: 400 });
     }
     const evaluationDate = date ? new Date(date) : new Date();
     let evaluationSchoolYear: { id: string; status: string } | null = null;

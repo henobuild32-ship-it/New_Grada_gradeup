@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { openSchoolPdf } from '@/lib/pdf-reader';
 import { authenticateRequestActive, AuthError } from '@/lib/auth/authenticate';
 import { db } from '@/lib/db';
-import { createPrivateFileUrl, deletePrivateFile, uploadPrivateFile } from '@/lib/storage';
+import { uploadPrivateFile } from '@/lib/storage';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -26,70 +26,6 @@ function textLines(text: string, confidence: number): OcrLine[] {
   return text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line) => ({ text: line, confidence }));
 }
 
-async function recognizeWithVision(image: Buffer): Promise<{ text: string; lines: OcrLine[]; confidence: number } | null> {
-  const key = process.env.GOOGLE_CLOUD_VISION_API_KEY;
-  if (!key) return null;
-  const response = await fetch(`https://vision.googleapis.com/v1/images:annotate?key=${encodeURIComponent(key)}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ requests: [{ image: { content: image.toString('base64') }, features: [{ type: 'DOCUMENT_TEXT_DETECTION' }] }] }),
-    signal: AbortSignal.timeout(25_000),
-  });
-  if (!response.ok) throw new Error('Le service OCR est temporairement indisponible.');
-  const payload = await response.json() as {
-    responses?: Array<{ fullTextAnnotation?: { text?: string; pages?: Array<{ blocks?: Array<{ confidence?: number; paragraphs?: Array<{ words?: Array<{ confidence?: number; symbols?: Array<{ text?: string }> }> }> }> }> } }>;
-  };
-  const annotation = payload.responses?.[0]?.fullTextAnnotation;
-  const text = annotation?.text?.trim() || '';
-  const confidences = (annotation?.pages || []).flatMap((page) => (page.blocks || []).flatMap((block) =>
-    (block.paragraphs || []).flatMap((paragraph) => (paragraph.words || []).map((word) => word.confidence).filter((value): value is number => typeof value === 'number'))
-  ));
-  const confidence = confidences.length ? confidences.reduce((sum, value) => sum + value, 0) / confidences.length * 100 : 0;
-  return { text, lines: textLines(text, confidence), confidence };
-}
-
-function collectText(value: unknown, depth = 0): string {
-  if (depth > 8 || value == null) return '';
-  if (typeof value === 'string') return value.trim();
-  if (Array.isArray(value)) return value.map((item) => collectText(item, depth + 1)).filter(Boolean).join('\n');
-  if (typeof value !== 'object') return '';
-  const record = value as Record<string, unknown>;
-  for (const key of ['md_results','text', 'markdown', 'content', 'html', 'result', 'output', 'pages', 'data', 'choices']) {
-    const text = collectText(record[key], depth + 1);
-    if (text) return text;
-  }
-  return '';
-}
-
-// Ne pas répéter une demande facturée ou refusée pour chaque page du même établissement.
-let glmResumeAt = 0;
-let glmReason = '';
-async function recognizeWithGLMOcr(signedUrl: string): Promise<{ text: string; lines: OcrLine[]; confidence: null } | null> {
-  const key = process.env.GLM_API_KEY || process.env.GLM_API_TOKEN;
-  if (!key) return null;
-  const response = await fetch('https://api.z.ai/api/paas/v4/layout_parsing', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${key.trim()}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model: 'glm-ocr', file: signedUrl }),
-    signal: AbortSignal.timeout(18_000),
-  });
-  if (!response.ok) {
-    // Keep provider details and credentials out of logs and user responses.
-    const code = Number((await response.json().catch(() => null))?.error?.code);
-    const noCredit = code === 1113;
-    if (response.status === 429 || noCredit) {
-      glmResumeAt = Date.now() + (noCredit ? 300000 : 30000);
-      glmReason = noCredit ? 'Crédit GLM-OCR indisponible.' : 'GLM-OCR est momentanément saturé.';
-    }
-    console.warn('[Cahier OCR] GLM-OCR', response.status, code || 'unknown');
-    throw new Error('Le moteur OCR manuscrit est temporairement indisponible. Réessayez dans quelques instants.');
-  }
-  const payload = await response.json() as unknown;
-  const text = collectText(payload).trim();
-  if (text.length < 2) throw new Error('Le moteur OCR n’a pas trouvé de contenu lisible.');
-  return { text, lines: textLines(text, 0), confidence: null };
-}
-
 async function recognizeWithTesseract(image: Buffer): Promise<{ text: string; lines: OcrLine[]; confidence: number }> {
   const {createGradeUpWorker} = await import('@/lib/ocr-worker');
   const worker = await createGradeUpWorker();
@@ -108,7 +44,15 @@ async function recognizeWithTesseract(image: Buffer): Promise<{ text: string; li
   }
 }
 
-async function recognizeImage(image: Buffer) {
+async function recognizeImage(image: Buffer, deadline: number) {
+  try {
+    const { recognizePaddle } = await import('@/lib/paddle-ocr');
+    const result = await recognizePaddle(image, deadline);
+    if (result.text) return result;
+  } catch (error) {
+    if (error instanceof Error && error.message === 'OCR_PAGE_LIMIT') throw error;
+    console.warn('[Cahier OCR] Lecture de secours');
+  }
   const {default: sharp} = await import('sharp');
   const processed = await sharp(image, { limitInputPixels: 60_000_000 })
     .rotate()
@@ -120,25 +64,23 @@ async function recognizeImage(image: Buffer) {
     .sharpen()
     .png()
     .toBuffer();
-  const vision = await recognizeWithVision(processed).catch(()=>null);
-  if (vision?.text.trim()) return { ...vision, provider: 'google-vision' };
   const local = await recognizeWithTesseract(processed);
   return { ...local, provider: 'tesseract' };
 }
 
-async function recognizePages(pageImages: Buffer[]) {
-  const pages: Awaited<ReturnType<typeof recognizeImage>>[] = [];
-  for (const image of pageImages) pages.push(await recognizeImage(image));
-  return {
-    text: pages.map((page) => page.text).filter(Boolean).join('\n\n'),
-    lines: pages.flatMap((page) => page.lines),
-    confidence: pages.length ? pages.reduce((sum, page) => sum + page.confidence, 0) / pages.length : 0,
-    provider: pages[0]?.provider || 'tesseract',
-  };
+type PageResult = { text:string; lines:OcrLine[]; confidence:number|null; provider:string };
+
+function nativePage(text: string, provider: string): PageResult {
+  const lines = textLines(text,0).map(line => {
+    const parts = line.text.replace(/^\||\|$/g,'').split('|');
+    return parts.length < 2 ? line : { ...line, cells:parts.map(value => ({text:value.trim(),confidence:0})) };
+  });
+  return { text, lines, provider, confidence:null };
 }
 
 export async function POST(request: NextRequest) {
   try {
+    const deadline = Date.now() + 47_000;
     const auth = await authenticateRequestActive(request);
     if (!['TEACHER', 'ADMIN'].includes(auth.role)) {
       return NextResponse.json({ error: 'Accès réservé aux professeurs et administrateurs.' }, { status: 403 });
@@ -167,12 +109,11 @@ export async function POST(request: NextRequest) {
     const original = Buffer.from(await file.arrayBuffer());
     const storedPath = `cahier/${auth.schoolId}/${classId}/${randomUUID()}-${safeFilename(file.name)}`;
 
-    let pageImages: Buffer[] = [];
-    let extractedText = '';
+    const pages: PageResult[] = [];
     if (isDocx) {
       const {default: mammoth} = await import('mammoth');
       const extracted = await mammoth.extractRawText({ buffer: original });
-      extractedText = extracted.value.trim();
+      pages.push(nativePage(extracted.value.trim(), 'docx-text'));
     } else if (file.type === 'application/pdf') {
       const parser = await openSchoolPdf(original);
       try {
@@ -181,62 +122,41 @@ export async function POST(request: NextRequest) {
           return NextResponse.json({ error: `Le PDF contient ${info.total} pages. Limite : ${MAX_PDF_PAGES} pages par import.` }, { status: 400 });
         }
         const pdfText = await parser.getText({ cellSeparator: ' | ', lineEnforce: true });
-        extractedText = pdfText.pages.map(page => page.text.trim()).filter(Boolean).join('\n');
-        if (!extractedText) {
-          extractedText='';
-          const screenshots = await parser.getScreenshot({ scale: 2, imageBuffer: true, imageDataUrl: false });
-          pageImages = screenshots.pages.slice(0, MAX_PDF_PAGES).map((page) => Buffer.from(page.data));
+        for (const page of pdfText.pages) {
+          const text = page.text.trim();
+          if (text) {
+            pages.push(nativePage(text, 'pdf-text'));
+          } else {
+            const scan = await parser.getScreenshot({ partial:[page.num], desiredWidth:1600, imageBuffer:true, imageDataUrl:false });
+            if (!scan.pages[0]) throw new Error('Missing PDF page');
+            pages.push(await recognizeImage(Buffer.from(scan.pages[0].data), deadline));
+          }
         }
       } finally {
         await parser.destroy();
       }
     } else {
-      pageImages = [original];
+      pages.push(await recognizeImage(original, deadline));
     }
 
+    const text = pages.map(page => page.text).filter(Boolean).join('\n\n');
+    if (!text) return NextResponse.json({ error:'Aucun texte reconnu. Essayez une photo plus nette ou saisissez les notes manuellement.' }, {status:422});
+    const lines = pages.flatMap(page => page.lines);
+    if (lines.length > 500) throw new Error('OCR_PAGE_LIMIT');
+    const provider = [...new Set(pages.map(page => page.provider))].join(' + ');
+    const confidences = pages.flatMap(page => page.confidence === null ? [] : [page.confidence]);
+    const confidence = confidences.length ? confidences.reduce((sum,n) => sum+n,0)/confidences.length : null;
+    const warning = [
+      pages.some(page => !page.text) ? 'Certaines pages n’ont pas pu être lues.' : '',
+      provider.includes('tesseract') ? 'Lecture de secours.' : '',
+      'Comparez chaque ligne avec le document. Une virgule, un chiffre ou une rature peuvent être mal lus.',
+    ].filter(Boolean).join(' ');
     await uploadPrivateFile(original, storedPath, file.type || 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
-
-    let warning: string | undefined;
-    let result: { text: string; lines: OcrLine[]; confidence: number | null; provider: string };
-    if (extractedText) {
-      result = { text: extractedText, lines: textLines(extractedText, 0), confidence: null, provider: isDocx ? 'docx-text' : 'pdf-text' };
-    } else if (pageImages.length && (process.env.GLM_API_KEY || process.env.GLM_API_TOKEN)) {
-      try {
-        if (Date.now() < glmResumeAt) throw new Error('GLM-OCR en pause');
-        glmReason = '';
-        const signedUrl = await createPrivateFileUrl(storedPath, 180);
-        const glm = await recognizeWithGLMOcr(signedUrl);
-        if (!glm) throw new Error('GLM-OCR is not configured.');
-        result = { ...glm, provider: 'glm-ocr' };
-      } catch {
-        console.warn('[Cahier OCR] GLM-OCR unavailable; using the configured fallback OCR provider.');
-        try {
-          warning = (glmReason || 'GLM-OCR est indisponible.') + ' Lecture de secours utilisée. Vérifiez les noms et les notes, surtout pour les écritures manuscrites.';
-          const fallback = await recognizePages(pageImages);
-          result = { ...fallback, provider: `${fallback.provider}-fallback` };
-        } catch (fallbackError) {
-          await deletePrivateFile(storedPath);
-          throw fallbackError;
-        }
-      }
-    } else {
-      if (!pageImages.length) {
-        await deletePrivateFile(storedPath);
-        return NextResponse.json({ error: 'Aucun contenu lisible détecté dans le document.' }, { status: 422 });
-      }
-      try {result = await recognizePages(pageImages);}
-      catch(e){await deletePrivateFile(storedPath);throw e;}
-    }
-
-    if (!result.text) {
-      await deletePrivateFile(storedPath);
-      return NextResponse.json({ error: (warning ? warning + ' ' : '') + 'Aucun texte reconnu. Essayez une photo plus nette ou saisissez les notes manuellement.' }, { status: 422 });
-    }
     return NextResponse.json({
-      text: result.text.slice(0, 30_000),
-      lines: result.lines.slice(0, 1_500),
-      confidence: result.confidence === null ? null : Math.round(result.confidence * 10) / 10,
-      provider: result.provider,
+      text: text.slice(0, 30_000),
+      lines,
+      confidence: confidence === null ? null : Math.round(confidence * 10) / 10,
+      provider,
       warning,
       sourceDocumentPath: storedPath,
       sourceDocumentName: safeFilename(file.name),
@@ -244,6 +164,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     if (error instanceof AuthError) return NextResponse.json({ error: error.message }, { status: error.status });
     const message = error instanceof Error ? error.message : 'Échec de l’import OCR.';
+    if (message === 'OCR_PAGE_LIMIT') return NextResponse.json({ error: 'Page trop dense. Importez une partie du tableau à la fois.' }, { status: 422 });
     console.error('[Cahier OCR] import failed:', message);
     return NextResponse.json({ error: message.includes('service OCR') || message.includes('securely') || message.includes('storage') ? message : 'L’import OCR a échoué. Vérifiez le fichier puis réessayez.' }, { status: 500 });
   }

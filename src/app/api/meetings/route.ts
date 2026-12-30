@@ -60,7 +60,8 @@ export async function GET(req: NextRequest) {
         if (m.status === 'ended') continue;
       }
 
-      filtered.push(m);
+      const admitted = m.participants.some(p => p.userId === auth.userId && p.status === 'approved');
+      filtered.push(admitted ? m : { ...m, roomUrl:'', recordings:[], participants:m.participants.filter(p => p.userId === auth.userId) });
     }
 
     return NextResponse.json({ meetings: filtered });
@@ -91,7 +92,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'date et time sont requis pour une réunion programmée.' }, { status: 400 });
     }
 
-    const roomId = `GradeUp-${schoolId.substring(0, 5)}-${randomUUID().substring(0, 8)}`;
+    const roomId = `GradeUp-${schoolId.substring(0, 5)}-${randomUUID()}`;
     const roomUrl = `https://meet.jit.si/${roomId}`;
 
     const meeting = await db.videoConference.create({
@@ -135,7 +136,7 @@ export async function POST(req: NextRequest) {
         title: 'Nouvelle Visioconférence 🎥',
         type: 'CONFERENCE',
         priority: 'HIGH',
-        metadata: { conferenceId: meeting.id, roomUrl, date: meetingDate, time: meetingTime },
+        metadata: { conferenceId: meeting.id, date: meetingDate, time: meetingTime },
       }); } catch (e) { console.error('[Meetings] Notification failed (non-blocking):', e); }
     }
 

@@ -42,6 +42,13 @@ async function extractText(buffer: Buffer, mimeType: string): Promise<string> {
 
     // Extraction OCR pour les images
     if (mimeType.startsWith('image/')) {
+      try {
+        const { recognizePaddle } = await import('@/lib/paddle-ocr');
+        const result = await recognizePaddle(buffer);
+        if (result.text) return result.text;
+      } catch {
+        console.warn('[Gradie] Lecture de secours');
+      }
       const { createGradeUpWorker } = await import('@/lib/ocr-worker');
       const worker = await createGradeUpWorker();
       try {

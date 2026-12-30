@@ -17,17 +17,23 @@ export function loadJitsiScript(): Promise<void> {
   if (scriptPromise) return scriptPromise;
 
   scriptPromise = new Promise((resolve, reject) => {
-    const existing = document.getElementById('jitsi-external-api');
-    if (existing) {
-      existing.addEventListener('load', () => resolve());
-      return;
-    }
     const script = document.createElement('script');
     script.id = 'jitsi-external-api';
     script.src = SCRIPT_URL;
     script.async = true;
-    script.onload = () => resolve();
-    script.onerror = () => reject(new Error('Échec du chargement de Jitsi.'));
+    const fail = () => {
+      window.clearTimeout(timer);
+      script.remove();
+      scriptPromise = null;
+      reject(new Error('Échec du chargement de Jitsi.'));
+    };
+    const timer = window.setTimeout(fail, 15000);
+    script.onload = () => {
+      if (!window.JitsiMeetExternalAPI) return fail();
+      window.clearTimeout(timer);
+      resolve();
+    };
+    script.onerror = fail;
     document.body.appendChild(script);
   });
 

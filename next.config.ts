@@ -28,18 +28,21 @@ const buildLabel =
 
 const nextConfig: NextConfig = {
   output: "standalone",
-  serverExternalPackages: ['tesseract.js', 'pdf-parse', '@napi-rs/canvas', 'pdfjs-dist'],
+  serverExternalPackages: ['onnxruntime-web', 'tesseract.js', 'pdf-parse', '@napi-rs/canvas', 'pdfjs-dist'],
   outputFileTracingIncludes: {
     '/api/auth/forgot': ['./public/logo-gradeup-mark.png'],
     '/api/{cahier,ai}/{ocr,upload}': [
+      './models/ppocr/**',
+      './node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.mjs',
+      './node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm',
       './node_modules/@napi-rs/canvas/*.js',
       './node_modules/@napi-rs/canvas-*/**/*.node',
       './node_modules/pdf-parse/dist/worker/**/*',
       './node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs',
       './node_modules/@tesseract.js-data/*/4.0.0_best_int/*.traineddata.gz',
       './node_modules/tesseract.js/src/**/*',
-      './node_modules/tesseract.js-core/*.js',
-      './node_modules/tesseract.js-core/*.wasm',
+      './node_modules/tesseract.js-core/*-lstm.js',
+      './node_modules/tesseract.js-core/*-lstm.wasm',
       './node_modules/wasm-feature-detect/package.json',
       './node_modules/wasm-feature-detect/dist/cjs/**/*',
       './node_modules/bmp-js/package.json',
