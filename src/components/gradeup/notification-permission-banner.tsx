@@ -90,10 +90,15 @@ export default function NotificationPermissionBanner({inbox=false}:{inbox?:boole
         else await detachDevice();
         setState('ready');setNote('Alertes désactivées sur cet appareil.');
       }else{
-        await testPush();setState('active');
-        setNote('Test envoyé. Vérifiez la réception sur cet appareil.');
+        const result=await testPush();
+        setState('active');
+        setNote(result==='received'?'Notification de test reçue sur cet appareil.':'Test envoyé. Vérifiez la réception sur cet appareil.');
       }
-    }catch(e){setState('ready');setNote(e instanceof Error?e.message:'Réessayez.');}
+    }catch(e){
+      const message=e instanceof Error?e.message:'Réessayez.';
+      setState(remove || /expiré|Activez les notifications/.test(message)?'ready':'active');
+      setNote(message);
+    }
     finally{operating.current=false;}
   }
   async function testOpen(){

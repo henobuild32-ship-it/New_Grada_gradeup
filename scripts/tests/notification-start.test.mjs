@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomBytes} from 'node:crypto';
-import {preparePush,registerPushNotifications,pushStarting,showOpenAlert,detachDevice} from '../../src/services/notifications/pushRegistration.ts';
+import {preparePush,registerPushNotifications,pushStarting,showOpenAlert,detachDevice,testPush} from '../../src/services/notifications/pushRegistration.ts';
 
 test('Les alertes locales restent disponibles pendant une inscription lente et une annulation empêche la sauvegarde tardive',async t=>{
   const original=new Map();
@@ -30,7 +30,8 @@ test('Les alertes locales restent disponibles pendant une inscription lente et u
     active:{scriptURL:'https://example.test/'+(process.env.NODE_ENV==='production'?'sw.js':'dev-sw.js')},
     pushManager:manager,showNotification:async()=>{received++;},
   };
-  mock('navigator',{onLine:true,serviceWorker:{getRegistration:async()=>registration,ready:Promise.resolve(registration)}});
+  const worker=Object.assign(new EventTarget(),{getRegistration:async()=>registration,ready:Promise.resolve(registration)});
+  mock('navigator',{onLine:true,serviceWorker:worker});
   mock('Notification',{permission:'granted'});
   mock('window',{isSecureContext:true,Notification,PushManager:class{},setTimeout,clearTimeout});
   mock('fetch',async (_path,{method})=>{
@@ -59,4 +60,18 @@ test('Les alertes locales restent disponibles pendant une inscription lente et u
   assert.equal((await second).ok,false);
   assert.equal(pushStarting('two'),false);
   assert.equal(saved,1);
+
+  let ack=true;
+  globalThis.fetch=async (_path,{body})=>{
+    const {tag}=JSON.parse(body);
+    assert.match(tag,/^gradeup-test-/);
+    worker.dispatchEvent(new MessageEvent('message',{data:{type:'PUSH_NOTIFICATION_RECEIVED',data:{tag:ack?tag:'gradeup-test-old'}}}));
+    return Response.json({error:'Envoi non confirmé'},{status:503});
+  };
+  registration.getNotifications=async()=>[];
+  assert.equal(await testPush(),'received');
+  ack=false;
+  await assert.rejects(testPush(),/Envoi non confirmé/);
+  globalThis.fetch=async()=>Response.json({success:true});
+  assert.equal(await testPush(),'sent');
 });

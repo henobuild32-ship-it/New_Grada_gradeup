@@ -167,4 +167,29 @@ export async function detachDevice(logout=false) {
   const results=await Promise.allSettled([timeout(disconnect(),4000),logout?Promise.resolve():api('DELETE')]);
   if(!logout && results.some(r=>r.status==='rejected')) throw new Error('Retrait incomplet. Vérifiez la connexion et réessayez.');
 }
-export async function testPush(){try{await api('PUT');}catch(e){confirmed=undefined;throw e;}}
+
+// Correlate with this test only. A late HTTP failure does not invalidate an
+// alert that the worker has already displayed on this device.
+export async function testPush():Promise<'received'|'sent'>{
+  const tag='gradeup-test-'+crypto.randomUUID();
+  const worker=navigator.serviceWorker;
+  let receive!:()=>void;
+  const displayed=new Promise<'received'>(resolve=>{receive=()=>resolve('received');});
+  const onMessage=(event:MessageEvent)=>{
+    if(event.data?.type==='PUSH_NOTIFICATION_RECEIVED' && event.data.data?.tag===tag)receive();
+  };
+  worker.addEventListener('message',onMessage);
+  try{
+    const response=api('PUT',{tag}).then(()=>({sent:true as const}),error=>({sent:false as const,error}));
+    const result=await Promise.race([displayed,response]);
+    if(result==='received')return result;
+    if(result.sent)return 'sent';
+    // A worker activated during the test may not yet control this document.
+    const registration=await worker.getRegistration('/');
+    const notices=await registration?.getNotifications({tag}).catch(()=>[]);
+    if(notices?.some(n=>n.tag===tag))return 'received';
+    throw result.error;
+  }finally{
+    worker.removeEventListener('message',onMessage);
+  }
+}
