@@ -17,10 +17,10 @@ async function timeout<T>(promise:Promise<T>,ms=10000):Promise<T>{
 }
 
 async function api(method:string,body?:object) {
-  const res=await fetch(path,{method,credentials:'include',cache:'no-store',signal:AbortSignal.timeout(25000),
+  const res=await fetch(path,{method,credentials:'include',cache:'no-store',signal:AbortSignal.timeout(method==='PUT'?16000:10000),
     headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
   const data=await res.json().catch(()=>null);
-  if(res.status===409 && data?.renew) return data;
+  if(method==='POST' && [400,409].includes(res.status) && data?.renew) return data;
   if(!res.ok || !data || (method!=='GET' && data.success!==true)) throw new Error(data?.error || 'Activation non confirmée par le serveur.');
   return data;
 }
@@ -34,47 +34,105 @@ export function supportMessage() {
   if(Notification.permission==='denied')return 'Autorisez les notifications de GradeUp dans les paramètres du navigateur, puis revenez ici.';
   return '';
 }
+function serialize(sub:PushSubscription) {
+  const json=sub.toJSON();
+  function key(name:'auth'|'p256dh'){
+    const raw=sub.getKey?.(name);
+    return raw?btoa(String.fromCharCode(...new Uint8Array(raw))).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,''):json.keys?.[name];
+  }
+  return {endpoint:sub.endpoint||json.endpoint,keys:{auth:key('auth'),p256dh:key('p256dh')}};
+}
+
+export const openAlertsKey=(id:string)=>'gradeup-open-alerts:'+id;
+export function openAlerts(id:string){
+  try{return localStorage.getItem(openAlertsKey(id))==='1';}catch{return false;}
+}
+export async function showOpenAlert(id:string,tag:string,test=false){
+  if((!openAlerts(id)&&!pushStarting(id))||!('Notification' in window)||Notification.permission!=='granted')return false;
+  try{
+    const worker=await navigator.serviceWorker?.getRegistration('/');
+    if(!worker?.active||(!openAlerts(id)&&!pushStarting(id)))return false;
+    await timeout(worker.showNotification('GradeUp',{
+      body:test?'Les alertes sont actives quand GradeUp est ouvert.':'Nouvelle notification. Consultez votre espace GradeUp.',
+      tag:'gradeup-open-'+tag,icon:'/logo-gradeup-mark.png',badge:'/logo-gradeup-mark.png'
+    }),4000);
+    return true;
+  }catch{return false;}
+}
+
+
+type Config={publicKey:string;enabled:boolean};
+let prepared:{user:string;expires:number;value:Promise<Config>}|undefined;
+
+// Only prepare the authenticated settings. Never request permission or create a
+// subscription before the user has granted access.
+function configuration(user:string){
+  if(prepared?.user===user&&prepared.expires>Date.now())return prepared.value;
+  const value:Promise<Config>=api('GET');
+  prepared={user,expires:Date.now()+30000,value};
+  void value.catch(()=>{if(prepared?.value===value)prepared=undefined;});
+  return value;
+}
+export function preparePush(user:string){
+  if(navigator.onLine)void configuration(user);
+}
+async function readyWorker(){
+  const expected=process.env.NODE_ENV==='production'?'/sw.js':'/dev-sw.js';
+  const worker=await navigator.serviceWorker.getRegistration('/');
+  if(worker?.active && new URL(worker.active.scriptURL).pathname===expected)return worker;
+  if(!worker || ![worker.installing,worker.waiting].some(w=>w&&new URL(w.scriptURL).pathname===expected)){
+    await navigator.serviceWorker.register(expected,{scope:'/',updateViaCache:'none'});
+  }
+  return navigator.serviceWorker.ready;
+}
+
+// This transient mode lasts only until the provider responds. Unlike the
+// explicit "open app only" preference, it allows a retry on the next visit.
+const starting=new Set<string>();
+export function pushStarting(id:string){return starting.has(id);}
+function assertCurrent(version:number){
+  if(version!==generation)throw new Error('Activation annulée.');
+}
+
 async function register(userId:string,version:number):Promise<PushRegistrationResult>{
-  try {
+  try{
     const problem=supportMessage();
     if(problem || Notification.permission!=='granted')throw new Error(problem||'Autorisez les notifications du navigateur.');
     if(!navigator.onLine)throw new Error('La vérification reprendra au retour de la connexion.');
-    const worker=process.env.NODE_ENV==='production'?'/sw.js':'/dev-sw.js';
-    const [config,registration]=await Promise.all([api('GET'),timeout((async()=>{
-      let r=await navigator.serviceWorker.getRegistration('/');
-      if(!r?.active || new URL(r.active.scriptURL).pathname!==worker){
-        r=await navigator.serviceWorker.register(worker,{scope:'/',updateViaCache:'none'});
-        await navigator.serviceWorker.ready;
-      }
-      return navigator.serviceWorker.ready;
-    })(),20000)]);
-    if(!config.enabled) throw new Error('Les alertes push sont désactivées dans vos préférences de compte.');
+    const [config,registration]=await Promise.all([configuration(userId),timeout(readyWorker(),10000)]);
+    assertCurrent(version);
+    if(!config.enabled)throw new Error('Les alertes push sont désactivées dans vos préférences de compte.');
     const key=bytes(config.publicKey);
-    let sub=await timeout(registration.pushManager.getSubscription());
-    if(sub?.options.applicationServerKey){
+    const manager=registration.pushManager;
+    let sub=await timeout(manager.getSubscription());
+    assertCurrent(version);
+    if(sub?.options?.applicationServerKey){
       const current=new Uint8Array(sub.options.applicationServerKey);
-      if(current.length!==key.length || !current.every((v,i)=>v===key[i])) {
-        await timeout(sub.unsubscribe());sub=null;
+      if(current.length!==key.length || !current.every((v,i)=>v===key[i])){
+        await timeout(sub.unsubscribe());
+        sub=null;
       }
     }
     for(let attempt=0;attempt<2;attempt++){
-      if(version!==generation)throw new Error('Session terminée.');
+      assertCurrent(version);
       if(!sub){
-        const subscribing=registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
-        try { sub=await timeout(subscribing,90000); }
-        catch (error) {
-          // Le fournisseur peut finaliser l’inscription après le délai du navigateur.
-          sub=await timeout(registration.pushManager.getSubscription());
-          if(!sub) throw error;
-        }
+        // Chrome can take over a minute to provision a fresh profile. Keep
+        // this work outside the interactive path, without duplicate retries.
+        sub=await timeout(manager.subscribe({userVisibleOnly:true,applicationServerKey:key}),120000);
       }
-      if(version!==generation){await sub.unsubscribe();throw new Error('Session terminée.');}
-      const saved=await api('POST',{userId,subscription:sub.toJSON(),publicKey:config.publicKey});
-      if(saved.success && version===generation){confirmed={userId,time:Date.now()};return {ok:true};}
-      await timeout(sub.unsubscribe());sub=null;
+      assertCurrent(version);
+      const saved=await api('POST',{userId,subscription:serialize(sub),publicKey:config.publicKey});
+      assertCurrent(version);
+      if(saved.success){
+        confirmed={userId,time:Date.now()};
+        return {ok:true};
+      }
+      await timeout(sub.unsubscribe());
+      sub=null;
     }
     throw new Error('Impossible de renouveler cet abonnement.');
   }catch(e){
+    if(version===generation)prepared=undefined;
     return {ok:false,message:e instanceof DOMException?'Le navigateur a interrompu l’activation. Vérifiez les autorisations et la connexion.':e instanceof Error?e.message:'Activation interrompue.'};
   }
 }
@@ -82,12 +140,21 @@ export function registerPushNotifications(userId:string,force=false){
   if(!force && confirmed?.userId===userId && Date.now()-confirmed.time<300000)return Promise.resolve<PushRegistrationResult>({ok:true});
   const current=pending.get(userId);
   if(current)return current;
-  const request=register(userId,generation).finally(()=>pending.delete(userId));
+  starting.add(userId);
+  const request=register(userId,generation).finally(()=>{
+    if(pending.get(userId)===request){
+      pending.delete(userId);
+      starting.delete(userId);
+    }
+  });
   pending.set(userId,request);
   return request;
 }
 export async function detachDevice(logout=false) {
   generation++;
+  pending.clear();
+  starting.clear();
+  prepared=undefined;
   confirmed=undefined;
   const disconnect=async()=>{
     const reg=await navigator.serviceWorker?.getRegistration('/');
@@ -100,4 +167,4 @@ export async function detachDevice(logout=false) {
   const results=await Promise.allSettled([timeout(disconnect(),4000),logout?Promise.resolve():api('DELETE')]);
   if(!logout && results.some(r=>r.status==='rejected')) throw new Error('Retrait incomplet. Vérifiez la connexion et réessayez.');
 }
-export async function testPush(){await api('PUT');}
+export async function testPush(){try{await api('PUT');}catch(e){confirmed=undefined;throw e;}}

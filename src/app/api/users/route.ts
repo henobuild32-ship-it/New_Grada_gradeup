@@ -139,15 +139,25 @@ export async function GET(request: NextRequest) {
       ];
     }
 
+    if(auth.role==='CAISSIER' && searchParams.get('cashierSearch')==='1'){
+      const users=await db.user.findMany({
+        where:{...where,active:true,deletedAt:null},take:20,orderBy:[{fullName:'asc'},{id:'asc'}],
+        select:{id:true,fullName:true,matricule:true,classEnrollments:{
+          where:{class:{schoolId,deletedAt:null}},orderBy:{createdAt:'asc'},take:1,
+          select:{class:{select:{id:true,name:true}}}
+        }}
+      });
+      return NextResponse.json({users});
+    }
     if(searchParams.get('cards')==='1'&&['ADMIN','LECTEUR'].includes(auth.role)){
       const page=Math.max(0,Math.floor(Number(searchParams.get('page'))||0));
       if(classId==='UNASSIGNED')where.classEnrollments={none:{}};
       where.active=true;
-      const school=await db.school.findUniqueOrThrow({where:{id:schoolId},select:{studentCardPriceCdf:true,academicYear:true}});
+      const school=await db.school.findUniqueOrThrow({where:{id:schoolId},select:{academicYear:true}});
       const [total,list]=await Promise.all([db.user.count({where}),db.user.findMany({where,orderBy:[{fullName:'asc'},{id:'asc'}],skip:page*20,take:20,omit:{password:true,parentCode:true,authVersion:true},include:{
        classEnrollments:{include:{class:true}},payments:{where:{...paidCard(schoolId),OR:[{cardIssuedDate:{not:null}},cardPayment(schoolId,school.academicYear)]},select:{cardIssuedDate:true}}
       }})]);
-      return NextResponse.json({total,users:list.map(({payments,...u})=>({...u,cardPaymentConfirmed:!school.studentCardPriceCdf||payments.some(p=>p.cardIssuedDate===(validCard(u)?u.cardIssuedDate:null))}))});
+      return NextResponse.json({total,users:list.map(({payments,...u})=>({...u,cardPaymentConfirmed:payments.some(p=>p.cardIssuedDate===(validCard(u)?u.cardIssuedDate:null))}))});
     }
     if (auth.role === 'LECTEUR') {
       const users = await db.user.findMany({

@@ -27,7 +27,7 @@ export function subscribeToNotifications({
   if (typeof window === 'undefined') return () => {};
 
   const query = new URLSearchParams({ userId, role, schoolId });
-  let eventSource = new EventSource(`/api/notifications/stream?${query.toString()}`);
+  let eventSource = typeof EventSource==='undefined'?null:new EventSource(`/api/notifications/stream?${query.toString()}`);
   const seenIds = new Set<string>();
   let lastSeenAt = new Date().toISOString();
 
@@ -41,7 +41,7 @@ export function subscribeToNotifications({
     window.dispatchEvent(new CustomEvent('gradeup-notification', { detail: notification }));
   };
 
-  eventSource.onmessage = (event) => {
+  if(eventSource) eventSource.onmessage = (event) => {
     try {
       const data = JSON.parse(event.data) as RealtimeNotification | { heartbeat?: boolean };
       if ('heartbeat' in data && data.heartbeat) return;
@@ -53,7 +53,7 @@ export function subscribeToNotifications({
     }
   };
 
-  eventSource.onerror = () => {
+  if(eventSource) eventSource.onerror = () => {
     // EventSource reconnects automatically while this component remains mounted.
     console.warn('[NotificationListener] Session notification stream disconnected; reconnecting.');
   };
@@ -85,14 +85,14 @@ export function subscribeToNotifications({
   };
   const pollInterval = window.setInterval(poll, 15_000);
   const resume=()=>{
-    if(document.hidden){eventSource.close();return}
-    if(eventSource.readyState===EventSource.CLOSED){
+    if(document.hidden){eventSource?.close();return}
+    if(eventSource && eventSource.readyState===EventSource.CLOSED){
       const next=new EventSource('/api/notifications/stream?'+query.toString())
       next.onmessage=eventSource.onmessage;next.onerror=eventSource.onerror;eventSource=next;
     }
     void poll();
   }
-  const close=()=>eventSource.close();
+  const close=()=>eventSource?.close();
   document.addEventListener('visibilitychange',resume);
   window.addEventListener('pagehide',close);
   window.addEventListener('pageshow',resume);
@@ -100,7 +100,7 @@ export function subscribeToNotifications({
 
   return () => {
     closed=true;
-    eventSource.close();
+    eventSource?.close();
     window.clearInterval(pollInterval);
     document.removeEventListener('visibilitychange',resume);
     window.removeEventListener('pagehide',close);

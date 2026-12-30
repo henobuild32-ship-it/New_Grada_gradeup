@@ -454,7 +454,7 @@ export default function AdminCards() {
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <div className="rounded-lg border bg-white/70 px-3 py-2 text-sm text-slate-700">Prix de la carte : <strong>{configuredCardPrice === null ? '…' : `${configuredCardPrice.toLocaleString('fr-FR')} CDF`}</strong> · configuré à la caisse</div>
+            <div className="rounded-lg border bg-white/70 px-3 py-2 text-sm text-slate-700">Prix de la carte : <strong>{configuredCardPrice === null ? '…' : `${configuredCardPrice.toLocaleString('fr-FR')} CDF`}</strong> · tarif fixé par GradeUp</div>
             <Button variant="outline" onClick={() => void generateCards(activeTab === 'ALL' ? 'generate-all' : 'generate-class', activeTab)} disabled={generating || cardRole !== 'STUDENT' || usersList.length === 0}>
               <RefreshCw className={`w-4 h-4 mr-2 ${generating ? 'animate-spin' : ''}`} />
               Émettre les cartes payées du lot

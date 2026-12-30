@@ -1,0 +1,62 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomBytes} from 'node:crypto';
+import {preparePush,registerPushNotifications,pushStarting,showOpenAlert,detachDevice} from '../../src/services/notifications/pushRegistration.ts';
+
+test('Les alertes locales restent disponibles pendant une inscription lente et une annulation empêche la sauvegarde tardive',async t=>{
+  const original=new Map();
+  function mock(key,value){
+    original.set(key,Object.getOwnPropertyDescriptor(globalThis,key));
+    Object.defineProperty(globalThis,key,{value,configurable:true});
+  }
+  t.after(()=>{
+    for(const [key,prop] of original) {
+      if(prop)Object.defineProperty(globalThis,key,prop);
+      else delete globalThis[key];
+    }
+  });
+  let finish,requests=0,saved=0,received=0,enrolled=0;
+  const publicKey=randomBytes(65).toString('base64url');
+  const sub={
+    endpoint:'https://fcm.googleapis.com/fcm/send/unit-only',
+    getKey:name=>Uint8Array.from(randomBytes(name==='auth'?16:65)).buffer,
+    toJSON:()=>({})
+  };
+  const manager={
+    getSubscription:async()=>null,
+    subscribe:()=>new Promise(resolve=>{enrolled++;finish=()=>resolve(sub);})
+  };
+  const registration={
+    active:{scriptURL:'https://example.test/'+(process.env.NODE_ENV==='production'?'sw.js':'dev-sw.js')},
+    pushManager:manager,showNotification:async()=>{received++;},
+  };
+  mock('navigator',{onLine:true,serviceWorker:{getRegistration:async()=>registration,ready:Promise.resolve(registration)}});
+  mock('Notification',{permission:'granted'});
+  mock('window',{isSecureContext:true,Notification,PushManager:class{},setTimeout,clearTimeout});
+  mock('fetch',async (_path,{method})=>{
+    if(method==='GET')requests++;
+    if(method==='POST')saved++;
+    return Response.json(method==='GET'?{publicKey,enabled:true}:{success:true});
+  });
+  preparePush('one');
+  const first=registerPushNotifications('one');
+  assert.equal(pushStarting('one'),true);
+  assert.equal(first,registerPushNotifications('one'));
+  assert.equal(await showOpenAlert('one','demo',true),true);
+  assert.equal(await showOpenAlert('other','demo',true),false);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual([received,requests,saved,enrolled],[1,1,0,1]);
+  finish();
+  assert.equal((await first).ok,true);
+  assert.equal(pushStarting('one'),false);
+  assert.equal((await registerPushNotifications('one')).ok,true);
+  assert.equal(saved,1);
+  const second=registerPushNotifications('two');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(pushStarting('two'),true);
+  await detachDevice();
+  finish();
+  assert.equal((await second).ok,false);
+  assert.equal(pushStarting('two'),false);
+  assert.equal(saved,1);
+});

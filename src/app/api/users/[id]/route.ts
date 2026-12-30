@@ -57,7 +57,7 @@ export async function GET(
     }
 
     const {password: _password,...safe}=user;
-    const confirmed=user.role!=='STUDENT'||!user.school.studentCardPriceCdf||await db.payment.count({where:{...(user.cardId?{...paidCard(auth.schoolId),cardIssuedDate:user.cardIssuedDate}:cardPayment(auth.schoolId,user.school.academicYear)),studentId:user.id}})>0;
+    const confirmed=user.role!=='STUDENT'||await db.payment.count({where:{...(user.cardId?{...paidCard(auth.schoolId),cardIssuedDate:user.cardIssuedDate}:cardPayment(auth.schoolId,user.school.academicYear)),studentId:user.id}})>0;
     return NextResponse.json({user:{...safe,cardPaymentConfirmed:confirmed}});
   } catch (err: unknown) {
     return handleApiError(err);
@@ -236,7 +236,7 @@ export async function PUT(
     }); } catch (e) { console.error('[Users] Notification failed (non-blocking):', e); }
 
     const {password: _password,...safe}=user;
-    const confirmed=user.role!=='STUDENT'||!user.school.studentCardPriceCdf||await db.payment.count({where:{...(user.cardId?{...paidCard(auth.schoolId),cardIssuedDate:user.cardIssuedDate}:cardPayment(auth.schoolId,user.school.academicYear)),studentId:user.id}})>0;
+    const confirmed=user.role!=='STUDENT'||await db.payment.count({where:{...(user.cardId?{...paidCard(auth.schoolId),cardIssuedDate:user.cardIssuedDate}:cardPayment(auth.schoolId,user.school.academicYear)),studentId:user.id}})>0;
     const response = NextResponse.json({user:{...safe,cardPaymentConfirmed:confirmed}});
     if (isSelf && (changingPassword || changingEmail) && !roleChanged) setAuthCookies(response, user, user.school);
     return response;

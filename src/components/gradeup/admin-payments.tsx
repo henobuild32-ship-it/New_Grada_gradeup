@@ -1,116 +1,197 @@
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
-import { useAppStore } from '@/lib/store';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { Badge } from '@/components/ui/badge';
-import { Skeleton } from '@/components/ui/skeleton';
-import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogFooter,
-} from '@/components/ui/dialog';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
-import { ScrollArea } from '@/components/ui/scroll-area';
-import {
-  Plus,
-  Search,
-  DollarSign,
-  MoreVertical,
-  CreditCard,
-  CheckCircle,
-  Clock,
-  AlertTriangle,
-  TrendingUp,
-  Wallet,
-  CircleDollarSign,
-  Receipt,
-  Download,
-  Share2,
-  Loader2,
-} from 'lucide-react';
-import { toast } from 'sonner';
-
-interface PaymentItem {
-  id: string;
-  studentId: string;
-  amount: number;
-  status: string;
-  month: string;
-  method: string;
-  currency?: string;
-  receiptNumber?: string | null;
-  academicYear?: string;
-  createdAt: string;
-  student?: { id: string; fullName: string; classEnrollments?: Array<{ class: { id: string; name: string } }> };
-}
+import {useCallback,useEffect,useRef,useState} from 'react';
+import {Check,ChevronDown,ChevronRight,CloudOff,Download,Filter,Plus,ReceiptText,Search,Share2,Wallet,X} from 'lucide-react';
+import {toast} from 'sonner';
+import {useAppStore} from '@/lib/store';
+import {Dialog,DialogContent,DialogDescription,DialogHeader,DialogTitle} from '@/components/ui/dialog';
+import {methods,money,receiptPdf} from './cashier-receipt';
 
 interface StudentItem {
-  id: string;
-  fullName: string;
-  classEnrollments?: Array<{ class: { id: string; name: string } }>;
+  id:string;
+  fullName:string;
+  matricule?:string;
+  classEnrollments?:Array<{class:{id:string;name:string}}>;
+}
+interface PaymentItem {
+  id:string;
+  studentId:string;
+  student?:StudentItem;
+  amount:number;
+  currency?:string;
+  status:string;
+  month:string;
+  method:string;
+  receiptNumber?:string|null;
+  academicYear?:string;
+  createdAt:string;
+  linkedInstallment?:boolean;
 }
 
-const statusConfig: Record<string, { label: string; color: string; icon: typeof CheckCircle }> = {
-  paid: { label: 'Payé', color: 'bg-emerald-100 text-emerald-700 border-emerald-200', icon: CheckCircle },
-  pending: { label: 'En attente', color: 'bg-amber-100 text-amber-700 border-amber-200', icon: Clock },
-  overdue: { label: 'En retard', color: 'bg-red-100 text-red-700 border-red-200', icon: AlertTriangle },
-  late: { label: 'En retard', color: 'bg-red-100 text-red-700 border-red-200', icon: AlertTriangle },
+const labels:Record<string,string>={paid:'Payé',pending:'En attente',late:'En retard',overdue:'En retard',cancelled:'Annulé'};
+const colors:Record<string,string>={
+  paid:'bg-emerald-50 text-emerald-800',pending:'bg-amber-50 text-amber-900',
+  late:'bg-rose-50 text-rose-800',overdue:'bg-rose-50 text-rose-800',cancelled:'bg-slate-100 text-slate-600'
 };
+const input='mt-1 block h-12 w-full min-w-0 max-w-full rounded-xl border bg-background px-3 text-base outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20';
+const action='inline-flex min-h-11! min-w-0 items-center justify-center gap-2 rounded-xl border bg-background px-3 py-2 text-sm font-semibold hover:bg-muted disabled:opacity-50 [&>svg]:size-4 [&>svg]:shrink-0';
+const primary='inline-flex min-h-12! w-full items-center justify-center gap-2 rounded-xl bg-emerald-700 px-3 py-2 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-50';
+const panel='fixed inset-x-0 bottom-0 top-auto grid max-h-[94dvh] w-full max-w-full translate-x-0 translate-y-0 gap-0 overflow-y-auto overscroll-contain rounded-t-3xl rounded-b-none bg-background p-0 [overflow-wrap:anywhere] sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:max-h-[90dvh] sm:max-w-md sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-2xl [&>*]:min-w-0';
+const groupOf=(s?:StudentItem)=>s?.classEnrollments?.[0]?.class.name||'Sans classe';
+const fold=(s:string)=>s.toLocaleLowerCase('fr').normalize('NFD').replace(/\p{M}/gu,'');
+const dateOf=(p:PaymentItem)=>new Date(p.createdAt).toLocaleDateString('fr-FR',{day:'numeric',month:'short',year:'numeric'});
+const stateOf=(p:PaymentItem)=>p.status==='overdue'?'late':p.status;
 
-const months = [
-  'Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin',
-  'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre',
-];
+export default function AdminPayments(){
+  const user=useAppStore(s=>s.user);
+  const navigate=useAppStore(s=>s.setCurrentPage);
+  const schoolCurrency=user?.school?.currency==='CDF'?'CDF':'USD';
+  const [payments,setPayments]=useState<PaymentItem[]>([]);
+  const [students,setStudents]=useState<StudentItem[]>([]);
+  const [classes,setClasses]=useState<Array<{id:string;name:string}>>([]);
+  const [loading,setLoading]=useState(true);
+  const [loadError,setLoadError]=useState('');
+  const [search,setSearch]=useState('');
+  const [filters,setFilters]=useState(false);
+  const [group,setGroup]=useState('');
+  const [period,setPeriod]=useState('');
+  const [status,setStatus]=useState('');
+  const [limit,setLimit]=useState(20);
+  const [dialogOpen,setDialogOpen]=useState(false);
+  const [student,setStudent]=useState<StudentItem>();
+  const [query,setQuery]=useState('');
+  const [studentError,setStudentError]=useState('');
+  const [looking,setLooking]=useState(false);
+  const [detail,setDetail]=useState<PaymentItem>();
+  const [problem,setProblem]=useState('');
+  const [submitting,setSubmitting]=useState(false);
+  const [receiptActionId,setReceiptActionId]=useState<string|null>(null);
+  const key=useRef('');
+  const sending=useRef(false);
+  const current=useRef<AbortController|null>(null);
+  const [online,setOnline]=useState(true);
 
-export default function AdminPayments() {
-  const { user } = useAppStore();
-  const [payments, setPayments] = useState<PaymentItem[]>([]);
-  const [students, setStudents] = useState<StudentItem[]>([]);
-  const [classes, setClasses] = useState<{ id: string; name: string }[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState('ALL');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [filterClass, setFilterClass] = useState('ALL');
-  const [filterMonth, setFilterMonth] = useState('ALL');
-  const [dialogOpen, setDialogOpen] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
+  const fetchPayments=useCallback(async()=>{
+    if(!user?.schoolId)return;
+    current.current?.abort();
+    const request=new AbortController();
+    current.current=request;
+    setLoading(true);
+    setLoadError('');
+    try{
+      const res=await fetch('/api/payments?schoolId='+encodeURIComponent(user.schoolId),{signal:request.signal,cache:'no-store'});
+      const data=await res.json();
+      if(!res.ok)throw new Error(data.error);
+      if(!request.signal.aborted)setPayments(data.payments);
+    }catch{
+      if(!request.signal.aborted)setLoadError('Impossible d’actualiser le journal des paiements.');
+    }finally{if(!request.signal.aborted)setLoading(false);}
+  },[user?.schoolId]);
 
-  const [formStudentId, setFormStudentId] = useState('');
-  const [formClassName, setFormClassName] = useState('');
-  const [formAmount, setFormAmount] = useState('');
-  const [formMonth, setFormMonth] = useState('');
-  const [formStatus, setFormStatus] = useState('pending');
-  const [formMethod, setFormMethod] = useState('cash');
-  const schoolCurrency = user?.school?.currency || 'USD';
-  const [formCurrency, setFormCurrency] = useState(schoolCurrency);
-  const [receiptActionId, setReceiptActionId] = useState<string | null>(null);
+  useEffect(()=>{
+    function update(){
+      setOnline(navigator.onLine);
+      if(navigator.onLine)void fetchPayments();
+      else setLoading(false);
+    }
+    update();
+    window.addEventListener('online',update);
+    window.addEventListener('offline',update);
+    return ()=>{
+      window.removeEventListener('online',update);
+      window.removeEventListener('offline',update);
+      current.current?.abort();
+    };
+  },[fetchPayments]);
+
+  useEffect(()=>{
+    if(!user?.schoolId||!online)return;
+    const controller=new AbortController();
+    void fetch('/api/classes?scope=payment-filter&schoolId='+encodeURIComponent(user.schoolId),{signal:controller.signal})
+      .then(r=>r.json()).then(data=>setClasses(data.classes||[])).catch(()=>{});
+    return ()=>controller.abort();
+  },[user?.schoolId,online]);
+
+  useEffect(()=>{
+    if(!dialogOpen||student||!user?.schoolId)return;
+    const controller=new AbortController();
+    const params=new URLSearchParams({schoolId:user.schoolId,role:'STUDENT',search:query.trim(),cashierSearch:'1'});
+    setLooking(true);
+    setStudentError('');
+    const timer=setTimeout(async()=>{
+      try{
+        const res=await fetch('/api/users?'+params,{signal:controller.signal});
+        if(!res.ok)throw new Error();
+        const data=await res.json();
+        if(!controller.signal.aborted)setStudents(data.users);
+      }catch{
+        if(!controller.signal.aborted)setStudentError('Liste indisponible. Vérifiez la connexion et relancez votre recherche.');
+      }finally{if(!controller.signal.aborted)setLooking(false);}
+    },query?200:0);
+    return ()=>{clearTimeout(timer);controller.abort();};
+  },[dialogOpen,student,user?.schoolId,query]);
+
+  function start(){
+    key.current=crypto.randomUUID();
+    setStudent(undefined);
+    setQuery('');
+    setStudents([]);
+    setProblem('');
+    setDialogOpen(true);
+  }
+
+  async function save(e:React.FormEvent<HTMLFormElement>){
+    e.preventDefault();
+    if(!student||sending.current)return;
+    const data=new FormData(e.currentTarget);
+    const payload={studentId:student.id,amount:Number(data.get('amount')),month:String(data.get('month')||'').trim(),
+      currency:data.get('currency'),status:data.get('status'),method:data.get('method')};
+    if(payload.month==='Carte scolaire'){
+      setProblem('Utilisez le bouton Carte dans la caisse pour encaisser le tarif officiel.');
+      return;
+    }
+    setProblem('');
+    sending.current=true;
+    setSubmitting(true);
+    try{
+      const res=await fetch('/api/payments',{method:'POST',headers:{'Content-Type':'application/json','x-idempotency-key':key.current},body:JSON.stringify(payload)});
+      const result=await res.json();
+      if(!res.ok)throw new Error(result.error||'Paiement refusé.');
+      setDialogOpen(false);
+      setDetail({...result.payment,student});
+      toast.success(payload.status==='paid'?'Paiement confirmé':'Paiement enregistré');
+      void fetchPayments();
+    }catch(err){
+      setProblem(err instanceof Error&&!(err instanceof TypeError)?err.message:'Envoi non confirmé. Réessayez ici après reconnexion.');
+    }finally{sending.current=false;setSubmitting(false);}
+  }
+
+  async function updateStatus(event:React.FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    if(!detail||sending.current)return;
+    const next=String(new FormData(event.currentTarget).get('status'));
+    if(next===stateOf(detail)){setProblem('Choisissez un statut différent.');return;}
+    sending.current=true;
+    setSubmitting(true);
+    setProblem('');
+    try{
+      const res=await fetch('/api/payments/'+detail.id,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({status:next})});
+      const data=await res.json();
+      if(!res.ok)throw new Error(data.error||'Modification refusée.');
+      setDetail({...detail,status:data.payment.status});
+      if(user?.schoolId && next!=='paid'){
+        const url='gradeup-receipt:'+user.schoolId+':'+detail.id;
+        setOfflineReceipts(old=>old.filter(file=>file.url!==url));
+        void import('@/lib/offline/db').then(({getLocalDB})=>getLocalDB().offlineFiles.delete(url)).catch(()=>{
+          toast.error('Impossible de retirer la copie du reçu hors ligne.');
+        });
+      }
+      toast.success('Statut mis à jour');
+      void fetchPayments();
+    }catch(err){setProblem(err instanceof Error?err.message:'Modification refusée.');}
+    finally{sending.current=false;setSubmitting(false);}
+  }
+
   const [offlineReceipts, setOfflineReceipts] = useState<Array<{ url: string; fileName?: string | null; blob: Blob; size: number; downloadedAt: number; schoolId: string }>>([]);
 
   const loadOfflineReceipts = useCallback(async () => {
@@ -125,109 +206,6 @@ export default function AdminPayments() {
   }, [user?.schoolId]);
 
   useEffect(() => { void loadOfflineReceipts(); }, [loadOfflineReceipts]);
-
-  const fetchPayments = useCallback(async () => {
-    try {
-      let url = `/api/payments?schoolId=${user?.schoolId}`;
-      if (activeTab !== 'ALL') url += `&status=${activeTab}`;
-      if (filterClass !== 'ALL') url += `&classId=${filterClass}`;
-      if (filterMonth !== 'ALL') url += `&month=${filterMonth}`;
-      const res = await fetch(url);
-      if (!res.ok) throw new Error();
-      const data = await res.json();
-      setPayments(Array.isArray(data.payments) ? data.payments : []);
-    } catch {
-      toast.error('Erreur lors du chargement des paiements');
-    } finally {
-      setLoading(false);
-    }
-  }, [user?.schoolId, activeTab, filterClass, filterMonth]);
-
-  const fetchStudents = useCallback(async () => {
-    try {
-      const res = await fetch(`/api/users?schoolId=${user?.schoolId}&role=STUDENT`);
-      if (!res.ok) return;
-      const data = await res.json();
-      setStudents(Array.isArray(data.users) ? data.users : []);
-    } catch {
-      // silencieux
-    }
-  }, [user?.schoolId]);
-
-  const fetchClasses = useCallback(async () => {
-    try {
-      const res = await fetch(`/api/classes?scope=payment-filter&schoolId=${user?.schoolId}`);
-      if (!res.ok) return;
-      const data = await res.json();
-      setClasses(Array.isArray(data.classes) ? data.classes : []);
-    } catch {
-      // silencieux
-    }
-  }, [user?.schoolId]);
-
-  useEffect(() => {
-    if (user?.schoolId) {
-      setLoading(true);
-      fetchPayments();
-      fetchStudents();
-      fetchClasses();
-    }
-  }, [fetchPayments, fetchStudents, fetchClasses, user?.schoolId]);
-
-  const resetForm = () => {
-    setFormStudentId('');
-    setFormClassName('');
-    setFormAmount('');
-    setFormMonth('');
-    setFormStatus('pending');
-    setFormMethod('cash');
-    setFormCurrency(schoolCurrency);
-  };
-
-  const selectStudent = (studentId: string) => {
-    setFormStudentId(studentId);
-    const selectedStudent = students.find((student) => student.id === studentId);
-    setFormClassName(selectedStudent?.classEnrollments?.[0]?.class.name || 'Aucune classe attribuée');
-  };
-
-  const handleSubmit = async () => {
-    if (!formStudentId) {
-      toast.error('Veuillez sélectionner un élève');
-      return;
-    }
-    if (!formAmount || parseFloat(formAmount) <= 0) {
-      toast.error('Veuillez entrer un montant valide');
-      return;
-    }
-
-    setSubmitting(true);
-    try {
-      const res = await fetch('/api/payments', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          schoolId: user?.schoolId,
-          studentId: formStudentId,
-          amount: parseFloat(formAmount),
-          month: formMonth,
-          status: formStatus,
-          method: formMethod,
-          currency: formCurrency,
-          academicYear: user?.school?.academicYear || '',
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Erreur');
-      toast.success('Paiement enregistré avec succès');
-      setDialogOpen(false);
-      resetForm();
-      fetchPayments();
-    } catch (error: unknown) {
-      toast.error(error instanceof Error ? error.message : 'Erreur lors de l\'opération');
-    } finally {
-      setSubmitting(false);
-    }
-  };
 
   const handleReceipt = async (payment: PaymentItem, mode: 'download' | 'share') => {
     if (payment.status !== 'paid') {
@@ -245,31 +223,9 @@ export default function AdminPayments() {
       const db = getLocalDB();
       const cacheUrl = `gradeup-receipt:${user.schoolId}:${payment.id}`;
       let blob = (await db.offlineFiles.get(cacheUrl))?.blob;
-      let fileName = `recu-${payment.receiptNumber}.pdf`;
+      const fileName = `recu-${payment.receiptNumber}.pdf`;
       if (!blob) {
-        const { jsPDF } = await import('jspdf');
-        const pdf = new jsPDF({ unit: 'mm', format: 'a4' });
-        const currency = payment.currency || schoolCurrency;
-        pdf.setFont('helvetica', 'bold');
-        pdf.setFontSize(18);
-        pdf.text(user.school?.name || 'Établissement scolaire', 20, 22);
-        pdf.setFontSize(15);
-        pdf.text('REÇU OFFICIEL DE PAIEMENT', 20, 42);
-        pdf.setFont('helvetica', 'normal');
-        pdf.setFontSize(11);
-        pdf.text(`N° ${payment.receiptNumber}`, 20, 52);
-        pdf.text(`Élève : ${payment.student?.fullName || '—'}`, 20, 66);
-        pdf.text(`Classe : ${payment.student?.classEnrollments?.[0]?.class.name || '—'}`, 20, 74);
-        pdf.text(`Motif / période : ${payment.month || 'Frais scolaires'}`, 20, 82);
-        pdf.text(`Montant reçu : ${Number(payment.amount).toLocaleString('fr-FR')} ${currency}`, 20, 96);
-        pdf.text(`Mode de paiement : ${payment.method || '—'}`, 20, 104);
-        pdf.text(`Date : ${payment.createdAt ? new Date(payment.createdAt).toLocaleDateString('fr-FR') : '—'}`, 20, 112);
-        pdf.text(`Année scolaire : ${payment.academicYear || user.school?.academicYear || '—'}`, 20, 120);
-        pdf.setDrawColor(180);
-        pdf.line(20, 142, 190, 142);
-        pdf.setFontSize(10);
-        pdf.text('Document généré par GradeUp. Conservez ce reçu pour vos dossiers.', 20, 151);
-        blob = pdf.output('blob');
+        blob = await receiptPdf(payment,user.school?.name||'Établissement scolaire',payment.student?.fullName||'—',payment.student?.classEnrollments?.[0]?.class.name||'—',schoolCurrency,user.school?.academicYear||'—');
         await db.offlineFiles.put({ url: cacheUrl, fileName, blob, size: blob.size, downloadedAt: Date.now(), schoolId: user.schoolId });
         await loadOfflineReceipts();
       }
@@ -287,7 +243,7 @@ export default function AdminPayments() {
       anchor.download = fileName;
       anchor.click();
       window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
-      toast.success(mode === 'share' ? 'Le partage de fichier n’est pas disponible ici; le reçu a été téléchargé.' : 'Reçu téléchargé et conservé hors ligne.');
+      toast.success(mode === 'share' ? 'Le partage de fichier n’est pas disponible ici. Le reçu a été téléchargé.' : 'Reçu téléchargé et conservé hors ligne.');
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') return;
       toast.error(error instanceof Error ? error.message : 'Impossible de générer le reçu.');
@@ -305,450 +261,157 @@ export default function AdminPayments() {
     window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
   };
 
-  const handleUpdateStatus = async (paymentId: string, newStatus: string) => {
-    try {
-      const res = await fetch(`/api/payments/${paymentId}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          schoolId: user?.schoolId,
-          status: newStatus,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Erreur');
-      toast.success('Statut mis à jour avec succès');
-      fetchPayments();
-    } catch (error: unknown) {
-      toast.error(error instanceof Error ? error.message : 'Erreur lors de la mise à jour');
+
+  const queryText=fold(search.trim());
+  const filtered=payments.filter(p=>
+    (!group||p.student?.classEnrollments?.some(c=>c.class.id===group))&&
+    (!period||p.month===period)&&(!status||status===stateOf(p))&&
+    (!queryText||fold([p.student?.fullName,p.student?.matricule,p.receiptNumber,p.month].join(' ')).includes(queryText))
+  );
+  const periods=Array.from(new Set(payments.map(p=>p.month).filter(Boolean)));
+  function totals(kind:string){
+    const sums=new Map<string,number>();
+    for(const row of filtered){
+      if(stateOf(row)!==kind)continue;
+      const unit=row.currency||schoolCurrency;
+      sums.set(unit,(sums.get(unit)||0)+row.amount);
     }
-  };
-
-  const filteredPayments = payments.filter((p) => {
-    const matchesSearch =
-      !searchQuery ||
-      p.student?.fullName.toLowerCase().includes(searchQuery.toLowerCase());
-    return matchesSearch;
-  });
-
-  const totalsByCurrency = (rows: PaymentItem[]) => {
-    const totals = new Map<string, number>();
-    rows.forEach((payment) => {
-      const currency = payment.currency || schoolCurrency;
-      totals.set(currency, (totals.get(currency) || 0) + Number(payment.amount || 0));
-    });
-    return totals.size ? [...totals.entries()].map(([currency, amount]) => `${amount.toLocaleString('fr-FR')} ${currency}`).join(' · ') : `0 ${schoolCurrency}`;
-  };
-  const totalPaid = totalsByCurrency(payments.filter((payment) => payment.status === 'paid'));
-  const totalPending = totalsByCurrency(payments.filter((payment) => payment.status === 'pending'));
-  const totalOverdue = totalsByCurrency(payments.filter((payment) => ['late', 'overdue'].includes(payment.status)));
-  const totalAll = totalsByCurrency(payments.filter((payment) => payment.status !== 'cancelled'));
-
-  return (
-    <div className="space-y-6 animate-fade-in">
-      {/* Page Header */}
-      <div className="mb-6 rounded-xl bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-950/30 dark:to-indigo-950/30 p-6">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-          <div>
-            <h1 className="text-2xl font-bold">Gestion des paiements</h1>
-            <p className="text-sm text-muted-foreground mt-1">Suivez et gérez les paiements des élèves</p>
-          </div>
-          <Button onClick={() => { resetForm(); setDialogOpen(true); }} className="bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 hover:scale-[1.02] active:scale-[0.98] transition-transform shadow-lg shadow-blue-500/20">
-            <Plus className="h-4 w-4 mr-2" />
-            Nouveau paiement
-          </Button>
-        </div>
-      </div>
-
-      {/* Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-        <Card className="border-blue-200 bg-gradient-to-br from-blue-50 to-white">
-          <CardContent className="p-4 flex items-center gap-4">
-            <div className="p-3 rounded-xl bg-blue-100">
-              <Wallet className="h-5 w-5 text-blue-600" />
-            </div>
-            <div>
-              <p className="text-xs text-muted-foreground font-medium">Total</p>
-              <p className="text-sm font-bold text-blue-600">{totalAll}</p>
-            </div>
-          </CardContent>
-        </Card>
-        <Card className="border-emerald-200 bg-gradient-to-br from-emerald-50 to-white">
-          <CardContent className="p-4 flex items-center gap-4">
-            <div className="p-3 rounded-xl bg-emerald-100">
-              <CheckCircle className="h-5 w-5 text-emerald-600" />
-            </div>
-            <div>
-              <p className="text-xs text-muted-foreground font-medium">Payé</p>
-              <p className="text-sm font-bold text-emerald-600">{totalPaid}</p>
-            </div>
-          </CardContent>
-        </Card>
-        <Card className="border-amber-200 bg-gradient-to-br from-amber-50 to-white">
-          <CardContent className="p-4 flex items-center gap-4">
-            <div className="p-3 rounded-xl bg-amber-100">
-              <Clock className="h-5 w-5 text-amber-600" />
-            </div>
-            <div>
-              <p className="text-xs text-muted-foreground font-medium">En attente</p>
-              <p className="text-sm font-bold text-amber-600">{totalPending}</p>
-            </div>
-          </CardContent>
-        </Card>
-        <Card className="border-red-200 bg-gradient-to-br from-red-50 to-white">
-          <CardContent className="p-4 flex items-center gap-4">
-            <div className="p-3 rounded-xl bg-red-100">
-              <AlertTriangle className="h-5 w-5 text-red-600" />
-            </div>
-            <div>
-              <p className="text-xs text-muted-foreground font-medium">En retard</p>
-              <p className="text-sm font-bold text-red-600">{totalOverdue}</p>
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* Filters */}
-      <Tabs value={activeTab} onValueChange={setActiveTab}>
-        <div className="flex flex-col sm:flex-row gap-3 sm:items-center sm:justify-between">
-          <TabsList>
-            <TabsTrigger value="ALL">Tous</TabsTrigger>
-            <TabsTrigger value="paid">
-              <CheckCircle className="h-3.5 w-3.5 mr-1 text-emerald-500" />
-              Payé
-            </TabsTrigger>
-            <TabsTrigger value="pending">
-              <Clock className="h-3.5 w-3.5 mr-1 text-amber-500" />
-              En attente
-            </TabsTrigger>
-            <TabsTrigger value="overdue">
-              <AlertTriangle className="h-3.5 w-3.5 mr-1 text-red-500" />
-              En retard
-            </TabsTrigger>
-          </TabsList>
-          <div className="flex gap-2">
-            <Select value={filterClass} onValueChange={setFilterClass}>
-              <SelectTrigger className="w-[160px] focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all">
-                <SelectValue placeholder="Toutes les classes" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="ALL">Toutes les classes</SelectItem>
-                {classes.map((c) => (
-                  <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <Select value={filterMonth} onValueChange={setFilterMonth}>
-              <SelectTrigger className="w-[160px] focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all">
-                <SelectValue placeholder="Tous les mois" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="ALL">Tous les mois</SelectItem>
-                {months.map((m) => (
-                  <SelectItem key={m} value={m}>{m}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-      </Tabs>
-
-      {/* Payments Table */}
-      <Card className="shadow-sm">
-        <CardHeader className="pb-3">
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <Input
-              placeholder="Rechercher un élève..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="pl-10 focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
-            />
-          </div>
-        </CardHeader>
-        <CardContent>
-          {loading ? (
-            <div className="space-y-3">
-              {Array.from({ length: 5 }).map((_, i) => (
-                <Skeleton key={i} className="h-12 w-full" />
-              ))}
-            </div>
-          ) : filteredPayments.length === 0 ? (
-            <div className="text-center py-16">
-              <div className="mx-auto w-20 h-20 rounded-full bg-muted/50 flex items-center justify-center mb-4">
-                <CreditCard className="h-10 w-10 text-muted-foreground/60" />
-              </div>
-              <h3 className="text-lg font-semibold mb-1">Aucun paiement trouvé</h3>
-              <p className="text-muted-foreground">Enregistrez le premier paiement pour commencer</p>
-            </div>
-          ) : (
-            <>
-            <div className="hidden md:block">
-            <ScrollArea className="max-h-[500px]">
-              <Table className="text-sm">
-                <TableHeader>
-                  <TableRow className="bg-muted/30 hover:bg-muted/30">
-                    <TableHead>Élève</TableHead>
-                    <TableHead>Montant</TableHead>
-                    <TableHead>Mois</TableHead>
-                    <TableHead>Statut</TableHead>
-                    <TableHead>Méthode</TableHead>
-                    <TableHead>Date</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody className="[&>tr:nth-child(even)]:bg-muted/30">
-                  {filteredPayments.map((p) => {
-                    const status = statusConfig[p.status] || statusConfig.pending;
-                    const StatusIcon = status.icon;
-                    return (
-                      <TableRow key={p.id} className="hover:bg-blue-50/50 dark:hover:bg-blue-950/20 transition-colors">
-                        <TableCell className="font-medium">
-                          <div>{p.student?.fullName || 'Inconnu'}</div>
-                          {p.student?.classEnrollments?.[0]?.class.name && (
-                            <div className="text-xs font-normal text-muted-foreground">
-                              {p.student.classEnrollments[0].class.name}
-                            </div>
-                          )}
-                        </TableCell>
-                        <TableCell className="font-bold">
-                          {Number(p.amount).toLocaleString('fr-FR')} <span className="text-muted-foreground font-normal">{p.currency || schoolCurrency}</span>
-                        </TableCell>
-                        <TableCell>{p.month || '—'}</TableCell>
-                        <TableCell>
-                          <Badge variant="outline" className={status.color}>
-                            <StatusIcon className="h-3 w-3 mr-1" />
-                            {status.label}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="capitalize text-muted-foreground">{p.method || '—'}</TableCell>
-                        <TableCell className="text-muted-foreground text-sm">
-                          {p.createdAt ? new Date(p.createdAt).toLocaleDateString('fr-FR') : '—'}
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <DropdownMenu>
-                            <DropdownMenuTrigger asChild>
-                              <Button variant="ghost" size="icon" className="h-8 w-8 hover:bg-blue-50 transition-colors">
-                                <MoreVertical className="h-4 w-4" />
-                              </Button>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end">
-                              <DropdownMenuItem onClick={() => handleUpdateStatus(p.id, 'paid')}>
-                                <CheckCircle className="h-4 w-4 mr-2 text-emerald-600" />
-                                Marquer payé
-                              </DropdownMenuItem>
-                              <DropdownMenuItem onClick={() => handleUpdateStatus(p.id, 'pending')}>
-                                <Clock className="h-4 w-4 mr-2 text-amber-600" />
-                                Marquer en attente
-                              </DropdownMenuItem>
-                              <DropdownMenuItem onClick={() => handleUpdateStatus(p.id, 'late')}>
-                                <AlertTriangle className="h-4 w-4 mr-2 text-red-600" />
-                                Marquer en retard
-                              </DropdownMenuItem>
-                              <DropdownMenuItem disabled={p.status !== 'paid' || receiptActionId === p.id} onClick={() => void handleReceipt(p, 'download')}>
-                                {receiptActionId === p.id ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Receipt className="mr-2 h-4 w-4" />}
-                                Télécharger le reçu
-                              </DropdownMenuItem>
-                              <DropdownMenuItem disabled={p.status !== 'paid' || receiptActionId === p.id} onClick={() => void handleReceipt(p, 'share')}>
-                                <Share2 className="mr-2 h-4 w-4" /> Partager le reçu
-                              </DropdownMenuItem>
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            </ScrollArea>
-            </div>
-
-            {/* Vue mobile : une carte par paiement (cibles tactiles ≥ 44 px) */}
-            <div className="md:hidden space-y-3">
-              {filteredPayments.map((p) => {
-                const status = statusConfig[p.status] || statusConfig.pending;
-                const StatusIcon = status.icon;
-                return (
-                  <div key={p.id} className="rounded-xl border bg-card p-4 space-y-3">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="font-medium truncate">{p.student?.fullName || 'Inconnu'}</p>
-                        {p.student?.classEnrollments?.[0]?.class.name && (
-                          <p className="text-xs text-muted-foreground truncate">
-                            {p.student.classEnrollments[0].class.name}
-                          </p>
-                        )}
-                      </div>
-                      <Badge variant="outline" className={`shrink-0 ${status.color}`}>
-                        <StatusIcon className="h-3 w-3 mr-1" />
-                        {status.label}
-                      </Badge>
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="font-bold">
-                        {Number(p.amount).toLocaleString('fr-FR')} <span className="text-muted-foreground font-normal text-sm">{p.currency || schoolCurrency}</span>
-                        {p.month && <span className="ml-2 text-sm font-normal text-muted-foreground">· {p.month}</span>}
-                      </p>
-                      <p className="text-xs text-muted-foreground">
-                        {p.createdAt ? new Date(p.createdAt).toLocaleDateString('fr-FR') : '—'}
-                      </p>
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-xs capitalize text-muted-foreground">{p.method || '—'}</p>
-                      <div className="flex gap-2">
-                      <Button variant="outline" size="sm" className="min-h-11" disabled={p.status !== 'paid' || receiptActionId === p.id} onClick={() => void handleReceipt(p, 'share')} aria-label="Partager ou télécharger le reçu">
-                        {receiptActionId === p.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Share2 className="h-4 w-4" />}
-                      </Button>
-                      <DropdownMenu>
-                        <DropdownMenuTrigger asChild>
-                          <Button variant="outline" size="sm" className="min-h-[44px] px-3 gap-1.5">
-                            <MoreVertical className="h-4 w-4" />
-                            Actions
-                          </Button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuContent align="end">
-                          <DropdownMenuItem onClick={() => handleUpdateStatus(p.id, 'paid')}>
-                            <CheckCircle className="h-4 w-4 mr-2 text-emerald-600" />
-                            Marquer payé
-                          </DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => handleUpdateStatus(p.id, 'pending')}>
-                            <Clock className="h-4 w-4 mr-2 text-amber-600" />
-                            Marquer en attente
-                          </DropdownMenuItem>
-                          <DropdownMenuItem onClick={() => handleUpdateStatus(p.id, 'late')}>
-                            <AlertTriangle className="h-4 w-4 mr-2 text-red-600" />
-                            Marquer en retard
-                          </DropdownMenuItem>
-                        </DropdownMenuContent>
-                      </DropdownMenu>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-            </>
-          )}
-        </CardContent>
-      </Card>
-
-      {/* Create Payment Dialog */}
-      <Dialog open={dialogOpen} onOpenChange={(open) => { setDialogOpen(open); if (!open) resetForm(); }}>
-        <DialogContent className="sm:max-w-md">
-          <div className="bg-gradient-to-r from-blue-500 to-indigo-600 h-2 rounded-t-lg -mx-6 -mt-6 mb-0" />
-          <DialogHeader className="pt-2">
-            <DialogTitle className="flex items-center gap-2">
-              <CircleDollarSign className="h-5 w-5 text-blue-600" />
-              Nouveau paiement
-            </DialogTitle>
-          </DialogHeader>
-          <div className="space-y-4 py-4">
-            <div className="space-y-2">
-              <Label htmlFor="pay-student">Élève *</Label>
-              <Select value={formStudentId} onValueChange={selectStudent}>
-                <SelectTrigger id="pay-student" className="focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all">
-                  <SelectValue placeholder="Sélectionner un élève" />
-                </SelectTrigger>
-                <SelectContent>
-                  {students.map((s) => (
-                    <SelectItem key={s.id} value={s.id}>
-                      {s.fullName}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="pay-class">Classe</Label>
-              <Input
-                id="pay-class"
-                value={formClassName}
-                placeholder="Sélectionnez un élève"
-                readOnly
-                className="bg-muted text-muted-foreground"
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="pay-amount">Montant *</Label>
-              <Input
-                id="pay-amount"
-                type="number"
-                min="0"
-                step="0.01"
-                value={formAmount}
-                onChange={(e) => setFormAmount(e.target.value)}
-                placeholder="0.00"
-                className="focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all"
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="pay-currency">Devise</Label>
-              <Select value={formCurrency} onValueChange={setFormCurrency}>
-                <SelectTrigger id="pay-currency"><SelectValue /></SelectTrigger>
-                <SelectContent><SelectItem value="USD">USD — Dollar américain</SelectItem><SelectItem value="CDF">CDF — Franc congolais</SelectItem><SelectItem value="EUR">EUR — Euro</SelectItem></SelectContent>
-              </Select>
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="pay-month">Mois</Label>
-              <Select value={formMonth} onValueChange={setFormMonth}>
-                <SelectTrigger id="pay-month" className="focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all">
-                  <SelectValue placeholder="Sélectionner un mois" />
-                </SelectTrigger>
-                <SelectContent>
-                  {months.map((m) => (
-                    <SelectItem key={m} value={m}>{m}</SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className="grid grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <Label htmlFor="pay-status">Statut</Label>
-                <Select value={formStatus} onValueChange={setFormStatus}>
-                  <SelectTrigger id="pay-status" className="focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="pending">En attente</SelectItem>
-                    <SelectItem value="paid">Payé</SelectItem>
-                    <SelectItem value="late">En retard</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="pay-method">Méthode</Label>
-                <Select value={formMethod} onValueChange={setFormMethod}>
-                  <SelectTrigger id="pay-method" className="focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="cash">Cash</SelectItem>
-                    <SelectItem value="virement">Virement</SelectItem>
-                    <SelectItem value="mobile">Mobile Money</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => { setDialogOpen(false); resetForm(); }} className="hover:scale-[1.02] active:scale-[0.98] transition-all">
-              Annuler
-            </Button>
-            <Button
-              onClick={handleSubmit}
-              disabled={submitting}
-              className="bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 hover:scale-[1.02] active:scale-[0.98] transition-transform"
-            >
-              {submitting ? 'Enregistrement...' : 'Enregistrer'}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {offlineReceipts.length > 0 && <Card>
-        <CardHeader className="pb-2"><CardTitle className="flex items-center gap-2 text-base"><Receipt className="h-4 w-4" /> Reçus enregistrés hors ligne</CardTitle></CardHeader>
-        <CardContent className="space-y-2">{offlineReceipts.map((file) => <div key={file.url} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3"><div><p className="font-medium">{file.fileName || 'Reçu GradeUp'}</p><p className="text-xs text-muted-foreground">Enregistré le {new Date(file.downloadedAt).toLocaleDateString('fr-FR')} · {(file.size / 1024).toFixed(0)} Ko</p></div><Button variant="outline" className="min-h-11" onClick={() => void downloadCachedReceipt(file)}><Download className="mr-2 h-4 w-4" /> Télécharger</Button></div>)}</CardContent>
-      </Card>}
+    return [...sums].map(([unit,amount])=>money(amount,unit)).join(' · ')||'—';
+  }
+  const count=Number(!!period)+Number(!!group);
+  const reset=()=>{setSearch('');setGroup('');setPeriod('');setStatus('');setLimit(20);};
+  const receiptActions=(p:PaymentItem)=>(
+    <div className="flex min-w-0 flex-wrap gap-2">
+      <button type="button" disabled={!!receiptActionId} className={action+' flex-1'} onClick={()=>void handleReceipt(p,'download')}>
+        <Download/>{receiptActionId===p.id?'Préparation…':'Reçu PDF'}
+      </button>
+      <button type="button" disabled={!!receiptActionId} className={action+' flex-1'} onClick={()=>void handleReceipt(p,'share')}><Share2/>Partager</button>
     </div>
   );
+  return <section aria-label="Journal des paiements" className="mx-auto w-full min-w-0 max-w-6xl space-y-3 pb-6 [overflow-wrap:anywhere] sm:space-y-4">
+    <header className="flex flex-wrap items-center justify-between gap-3">
+      <h1 className="sr-only text-xl font-bold tracking-tight sm:not-sr-only sm:text-2xl">Journal des paiements</h1>
+      <button className={primary+' sm:w-auto sm:px-5'} onClick={()=>online?start():navigate('caisse')}><Plus size={18}/>{online?'Nouveau paiement':'Brouillon en caisse'}</button>
+    </header>
+    {!online&&<p className="flex items-center gap-2 text-sm"><CloudOff size={18}/>Hors ligne. Les reçus téléchargés restent disponibles.</p>}
+    {loadError&&online&&<p role="alert" className="rounded-xl bg-amber-50 p-3 text-sm text-amber-950">{loadError} <button onClick={()=>void fetchPayments()} className="min-h-11 font-semibold underline">Réessayer</button></p>}
+    {online&&<div className="grid min-w-0 grid-cols-2 gap-3 rounded-2xl bg-slate-950 p-4 text-white sm:grid-cols-[1.2fr_1fr_1fr] sm:p-5">
+      <div className="col-span-2 min-w-0 border-b border-white/15 pb-3 sm:col-span-1 sm:border-b-0 sm:pb-0">
+        <p className="flex items-center gap-2 text-xs font-medium text-emerald-200"><Wallet size={16}/>Encaissé</p>
+        <p className="mt-1 text-xl font-bold tabular-nums">{loading?'…':totals('paid')}</p>
+      </div>
+      {['pending','late'].map(k=><div key={k} className="min-w-0 sm:border-l sm:border-white/15 sm:pl-4">
+        <p className="flex items-center gap-2 text-xs text-slate-200"><span className={'size-2 rounded-full '+(k==='late'?'bg-rose-400':'bg-amber-300')}/>{labels[k]}</p>
+        <p className="mt-1 font-semibold tabular-nums">{loading?'…':totals(k)}</p>
+      </div>)}
+    </div>}
+    {!!offlineReceipts.length&&<details className="rounded-xl border bg-card px-3 text-sm">
+      <summary className="cursor-pointer py-3 font-semibold">Reçus hors ligne ({offlineReceipts.length})</summary>
+      {offlineReceipts.map(f=><div key={f.url} className="flex flex-wrap items-center justify-between gap-2 border-t py-2">
+        <span>{f.fileName} · {new Date(f.downloadedAt).toLocaleDateString('fr-FR')}</span>
+        <button className={action} onClick={()=>void downloadCachedReceipt(f)}><Download/>Télécharger</button>
+      </div>)}
+    </details>}
+    <div className="space-y-3">
+      <div className="flex gap-2">
+        <label className="relative min-w-0 flex-1">
+          <Search size={18} className="absolute left-3 top-4 text-muted-foreground"/>
+          <input type="search" placeholder="Élève ou reçu" aria-label="Rechercher un paiement" className={input+' !mt-0 pl-10'} value={search} onChange={e=>{setSearch(e.target.value);setLimit(20);}}/>
+        </label>
+        <button className={action} aria-label="Filtres" aria-expanded={filters} onClick={()=>setFilters(!filters)}><Filter/><span className="hidden sm:inline">Filtres</span>{count||null}<ChevronDown className={filters?'rotate-180':''}/></button>
+      </div>
+      {filters&&<div className="grid min-w-0 gap-2 rounded-2xl border bg-card p-3 text-sm sm:grid-cols-2">
+        <label className="min-w-0">Classe<select className={input} value={group} onChange={e=>setGroup(e.target.value)}><option value="">Toutes les classes</option>{classes.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
+        <label className="min-w-0">Motif ou période<select className={input} value={period} onChange={e=>setPeriod(e.target.value)}><option value="">Tous les motifs</option>{periods.map(m=><option key={m}>{m}</option>)}</select></label>
+      </div>}
+      <div className="grid grid-cols-2 gap-1 rounded-xl bg-muted p-1 min-[350px]:grid-cols-4">
+        {['','paid','pending','late'].map(k=><button key={k} aria-pressed={status===k} className={'min-h-11 rounded-lg px-1 text-xs font-semibold sm:text-sm '+(status===k?'bg-background text-foreground shadow-sm':'text-muted-foreground')} onClick={()=>{setStatus(k);setLimit(20);}}>{labels[k]||'Tous'}</button>)}
+      </div>
+    </div>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h2 className="font-semibold">Opérations <span className="text-sm font-normal text-muted-foreground">({filtered.length})</span></h2>
+      {(search||status||count>0)&&<button onClick={reset} className="flex min-h-11 items-center gap-1 text-sm font-medium"><X size={16}/>Effacer les filtres</button>}
+    </div>
+    <div className="grid min-w-0 gap-3 md:grid-cols-2">
+      {loading?<p role="status">Chargement du journal…</p>:!filtered.length?<div className="col-span-full rounded-2xl border border-dashed p-6 text-center text-sm text-muted-foreground"><ReceiptText className="mx-auto mb-2"/>{!online?'Journal indisponible hors ligne.':loadError?'Journal indisponible.':'Aucune opération trouvée.'}</div>:
+      filtered.slice(0,limit).map(p=><article className="flex min-w-0 flex-col justify-between gap-3 rounded-2xl border bg-card p-3 text-card-foreground sm:p-4" key={p.id}>
+        <button className="group grid w-full min-w-0 gap-2 text-left" onClick={()=>{setDetail(p);setProblem('');}}>
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="min-w-0 flex-1 font-semibold">{p.student?.fullName||'Élève'}</span>
+            <ChevronRight size={18} className="shrink-0 text-muted-foreground"/>
+          </span>
+          <span className="text-xs text-muted-foreground">{groupOf(p.student)} · {dateOf(p)}</span>
+          <span className="flex flex-wrap items-center justify-between gap-2">
+            <strong className="text-lg tabular-nums">{money(p.amount,p.currency||schoolCurrency)}</strong>
+            <span className={'rounded-full px-2 py-1 text-xs font-semibold '+colors[p.status]}>{labels[p.status]}</span>
+          </span>
+          <span className="text-sm">{p.month||'Frais scolaires'} · {methods[p.method]||p.method}</span>
+          {p.status==='paid'&&p.receiptNumber&&<span className="text-xs text-muted-foreground">N° {p.receiptNumber}</span>}
+        </button>
+        {p.status==='paid'&&p.receiptNumber?receiptActions(p):<button className={action} onClick={()=>{setProblem('');setDetail(p);}}>Voir le détail</button>}
+      </article>)}
+    </div>
+    {filtered.length>limit&&<button className={action+' w-full'} onClick={()=>setLimit(n=>n+20)}>Afficher la suite</button>}
+
+    <Dialog open={dialogOpen} onOpenChange={v=>{if(!submitting)setDialogOpen(v);}}>
+      <DialogContent className={panel} showCloseButton={!submitting}>
+        <DialogHeader className="border-b p-4 pr-12 text-left">
+          <DialogTitle>Nouveau paiement</DialogTitle>
+          <DialogDescription>{student?'Vérifiez le versement avant de valider.':'Sélectionnez un élève de votre école.'}</DialogDescription>
+        </DialogHeader>
+        {!student?<div className="grid gap-3 p-4">
+          <input type="search" className={input} placeholder="Nom ou matricule" aria-label="Rechercher un élève" value={query} onChange={e=>setQuery(e.target.value)}/>
+          <div className="min-h-24 divide-y">
+            {looking?<p role="status">Recherche…</p>:studentError?<p role="alert">{studentError}</p>:!students.length?<p>Aucun élève trouvé.</p>:students.map(s=><button key={s.id} onClick={()=>{setStudent(s);setProblem('');}} className="flex min-h-16 w-full items-center justify-between gap-2 py-2 text-left">
+              <span className="text-sm"><strong>{s.fullName}</strong><span className="block text-xs text-muted-foreground">{groupOf(s)} · {s.matricule||'Sans matricule'}</span></span><ChevronRight size={18} className="shrink-0"/>
+            </button>)}
+            {students.length===20&&<p className="py-3 text-xs text-muted-foreground">Affichage des 20 premiers élèves. Précisez votre recherche.</p>}
+          </div>
+        </div>:<form onSubmit={save} className="grid gap-3 p-4 text-sm [&>*]:min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-1 rounded-xl bg-muted px-3 py-2">
+            <div><strong>{student.fullName}</strong><p className="text-xs">{groupOf(student)} · {student.matricule}</p></div>
+            <button type="button" className="min-h-11 font-medium underline" disabled={submitting} onClick={()=>setStudent(undefined)}>Changer</button>
+          </div>
+          <div className="grid grid-cols-[minmax(0,1fr)_6rem] gap-2">
+            <label className="min-w-0">Montant<input name="amount" id="pay-amount" required type="number" min="0.01" max="10000000" step="0.01" inputMode="decimal" placeholder="0,00" className={input}/></label>
+            <label>Devise<select name="currency" className={input} defaultValue={schoolCurrency}><option value="CDF">FC</option><option value="USD">USD</option></select></label>
+          </div>
+          <label>Motif ou période (facultatif)<input name="month" maxLength={40} className={input} placeholder="Ex. Septembre"/></label>
+          <label>Mode de paiement<select name="method" className={input}>{Object.entries(methods).map(([k,v])=><option value={k} key={k}>{v}</option>)}</select></label>
+          <label>Statut<select name="status" className={input} defaultValue="pending"><option value="pending">En attente</option><option value="paid">Payé</option><option value="late">En retard</option></select></label>
+          {problem&&<p role="alert" className="text-red-700">{problem}</p>}
+          <button disabled={!online||submitting} className={primary}><Check size={18}/>{submitting?'Enregistrement…':'Enregistrer le paiement'}</button>
+          <button type="button" className={action} disabled={submitting} onClick={()=>setDialogOpen(false)}>Annuler</button>
+        </form>}
+      </DialogContent>
+    </Dialog>
+    <Dialog open={!!detail} onOpenChange={v=>{if(!v&&!submitting)setDetail(undefined);}}>
+      <DialogContent className={panel} showCloseButton={!submitting}>
+        <DialogHeader className="border-b p-4 pr-12 text-left">
+          <DialogTitle>{detail?.student?.fullName||'Détail du paiement'}</DialogTitle>
+          <DialogDescription>{groupOf(detail?.student)} · {detail&&dateOf(detail)}</DialogDescription>
+        </DialogHeader>
+        {detail&&<div className="grid gap-4 p-4 text-sm">
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <strong className="text-xl">{money(detail.amount,detail.currency||schoolCurrency)}</strong>
+              <span className={'rounded-full px-2 py-1 text-xs font-semibold '+colors[detail.status]}>{labels[detail.status]}</span>
+            </div>
+            <p>{detail.month||'Frais scolaires'} · {methods[detail.method]||detail.method}</p>
+            {detail.status==='paid'&&detail.receiptNumber&&<p>N° {detail.receiptNumber}</p>}
+          </div>
+          {detail.status==='paid'&&detail.receiptNumber&&receiptActions(detail)}
+          {detail.month!=='Carte scolaire'&&!detail.linkedInstallment&&online&&<form key={detail.status} onSubmit={updateStatus} className="grid gap-3 border-t pt-3">
+            <label>Statut du paiement<select className={input} name="status" defaultValue={stateOf(detail)}>
+              {detail.status==='cancelled'&&<option value="cancelled">Annulé</option>}
+              <option value="pending">En attente</option><option value="paid">Payé</option><option value="late">En retard</option>
+            </select></label>
+            <button className={primary} disabled={submitting}>Confirmer le changement</button>
+          </form>}
+          {problem&&<p role="alert" className="text-red-700">{problem}</p>}
+          <button className={action} disabled={submitting} onClick={()=>setDetail(undefined)}>Fermer</button>
+        </div>}
+      </DialogContent>
+    </Dialog>
+  </section>;
 }

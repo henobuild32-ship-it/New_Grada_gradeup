@@ -1,3 +1,4 @@
+import {cardPriceCdf} from '@/lib/card-price';
 import {cardPayment,paidCard,validCard} from '@/lib/card-validity';
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
@@ -67,7 +68,7 @@ export async function GET(request: NextRequest) {
         student: {
           select: {
             id: true,
-            fullName: true,
+            fullName: true, matricule:true,
             role: true,
             classEnrollments: { select: { class: { select: { id: true, name: true } } }, take: 1 },
           },
@@ -76,14 +77,18 @@ export async function GET(request: NextRequest) {
       orderBy: { createdAt: 'desc' },
     });
 
+    const linked=new Set((await db.installment.findMany({
+      where:{schoolId,deletedAt:null,paymentId:{not:null},...(studentId?{studentId}:{})},
+      select:{paymentId:true}
+    })).map(t=>t.paymentId));
     // GET is read-only: overdue is derived from age and never mutates rows or
     // emits notifications. A scheduled job can persist reminders separately.
     return NextResponse.json({
-      payments: payments.map((payment) => withoutIdempotencyKey(
-        payment.status === 'pending' && payment.createdAt < cutoff
-          ? { ...payment, status: 'late' }
-          : payment
-      )),
+      payments: payments.map(payment=>({
+        ...withoutIdempotencyKey(payment),
+        status:payment.status==='pending'&&payment.createdAt<cutoff?'late':payment.status,
+        linkedInstallment:linked.has(payment.id)
+      })),
     });
   } catch (err: unknown) {
     if (err instanceof AuthError) {
@@ -103,6 +108,7 @@ export async function POST(request: NextRequest) {
 
     const body = await request.json();
     const parsed = parseOrThrow(paymentSchema, body);
+    parsed.month = parsed.month?.trim();
     const schoolId = auth.schoolId; // forcé : jamais depuis le corps
     const idempotencyKey = request.headers.get('x-idempotency-key');
     if (idempotencyKey && !IDEMPOTENCY_KEY_PATTERN.test(idempotencyKey)) {
@@ -126,7 +132,7 @@ export async function POST(request: NextRequest) {
         const sameRequest = existing.studentId === parsed.studentId &&
           existing.amount === parsed.amount &&
           existing.status === (parsed.status || 'pending') &&
-          existing.month === (parsed.month || '') &&
+          (parsed.installmentId ? !!(await db.installment.findFirst({where:{schoolId,id:parsed.installmentId,paymentId:existing.id}})) : existing.month === (parsed.month || '')) &&
           existing.method === (parsed.method || 'cash') &&
           (!parsed.currency || existing.currency === parsed.currency);
         if (!sameRequest) throw new ApiError('Cette clé a déjà servi pour un autre paiement.', 409, 'IDEMPOTENCY_KEY_REUSED');
@@ -134,7 +140,7 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const school = await db.school.findUnique({ where: { id: schoolId }, select: { currency: true, academicYear:true, studentCardPriceCdf: true } });
+    const school = await db.school.findUnique({ where: { id: schoolId }, select: { currency: true, academicYear:true } });
     const installment = parsed.installmentId
       ? await db.installment.findFirst({
           where: { id: parsed.installmentId, schoolId, studentId: parsed.studentId, deletedAt: null },
@@ -154,9 +160,12 @@ export async function POST(request: NextRequest) {
     }
 
     const currency = parsed.currency || installment?.currency || school?.currency || 'USD';
+    if (installment && (parsed.month === STUDENT_CARD_PAYMENT_LABEL || installment.label.trim() === STUDENT_CARD_PAYMENT_LABEL)) {
+      throw new ApiError('La carte se règle séparément des échéances.',400,'CARD_NOT_INSTALLMENT');
+    }
     if (parsed.month === STUDENT_CARD_PAYMENT_LABEL) {
       if (student.role !== 'STUDENT') throw new ApiError('Le paiement de carte concerne uniquement un élève.', 400, 'CARD_PAYMENT_STUDENT_REQUIRED');
-      if (!school || school.studentCardPriceCdf <= 0 || parsed.status !== 'paid' || currency !== 'CDF' || parsed.amount !== school.studentCardPriceCdf) {
+      if (body.cardConfirmed !== true || !school || parsed.status !== 'paid' || currency !== 'CDF' || parsed.amount !== cardPriceCdf()) {
         throw new ApiError('Le paiement de la carte doit correspondre exactement au prix configuré en CDF et être confirmé.', 400, 'CARD_PAYMENT_AMOUNT_MISMATCH');
       }
       const existingCardPayment = await db.payment.findFirst({
@@ -225,7 +234,7 @@ export async function POST(request: NextRequest) {
         if (uniqueCollision && idempotencyKey) {
           const existing = await db.payment.findFirst({ where: { schoolId, idempotencyKey, deletedAt: null }, include: { student: { select: { id: true, fullName: true, parentId: true } } } });
           if (existing) {
-            const sameRequest = existing.studentId === parsed.studentId && existing.amount === parsed.amount && existing.status === (parsed.status || 'pending') && existing.month === (parsed.month || '') && existing.method === (parsed.method || 'cash') && existing.currency === currency;
+            const sameRequest = existing.studentId === parsed.studentId && existing.amount === parsed.amount && existing.status === (parsed.status || 'pending') && (parsed.installmentId ? !!(await db.installment.findFirst({where:{schoolId,id:parsed.installmentId,paymentId:existing.id}})) : existing.month === (parsed.month || '')) && existing.method === (parsed.method || 'cash') && existing.currency === currency;
             if (!sameRequest) throw new ApiError('Cette clé a déjà servi pour un autre paiement.', 409, 'IDEMPOTENCY_KEY_REUSED');
             payment = existing;
             replayed = true;
@@ -258,17 +267,17 @@ export async function POST(request: NextRequest) {
     // Notify student and parent
     try {
       const { notifyUser } = await import('@/services/notifications/notificationEngine');
-      const currencyLabel = payment.currency === 'CDF' ? 'FC' : '$';
+      const currencyLabel = payment.currency === 'CDF' ? 'FC' : payment.currency;
       const amountStr = `${payment.amount} ${currencyLabel}`;
       const monthStr = payment.month ? ` (${payment.month})` : '';
 
       // Student
-      notifyUser({
+      await notifyUser({
         schoolId,
         userId: payment.studentId,
         senderId: auth.userId,
         title: `💳 Reçu n° ${payment.receiptNumber ?? ''} : ${amountStr}`,
-        message: `Paiement enregistré pour la scolarité${monthStr}. Statut : ${payment.status}`,
+        message: `Paiement enregistré${monthStr}. Statut : ${payment.status === 'paid' ? 'confirmé' : 'non confirmé'}`,
         type: 'PAYMENT',
         priority: 'NORMAL',
         metadata: { paymentId: payment.id, amount: payment.amount },
@@ -276,12 +285,12 @@ export async function POST(request: NextRequest) {
 
       // Parent
       if (payment.student?.parentId) {
-        notifyUser({
+        await notifyUser({
           schoolId,
           userId: payment.student.parentId,
           senderId: auth.userId,
-          title: `💳 Paiement scolarité (${payment.student.fullName})`,
-          message: `Paiement de ${amountStr}${monthStr} enregistré (${payment.status}) — reçu ${payment.receiptNumber ?? ''}.`,
+          title: `💳 Paiement (${payment.student.fullName})`,
+          message: `Paiement de ${amountStr}${monthStr} enregistré (${payment.status === 'paid' ? 'confirmé' : 'non confirmé'}) — reçu ${payment.receiptNumber ?? ''}.`,
           type: 'PAYMENT',
           priority: 'NORMAL',
           metadata: { paymentId: payment.id, amount: payment.amount },

@@ -238,7 +238,14 @@ test('Phase 3 privacy code API, caps, reset, rotation, throttling, and revocatio
 
     const cashierToken = roleToken(firstCashier);
     const price = await api('/api/card-pricing', { method: 'PUT', token: cashierToken, body: { priceCdf: 3500 } });
-    assert.equal(price.response.status, 200, JSON.stringify(price.data));
+    assert.equal(price.response.status, 403, JSON.stringify(price.data));
+    assert.equal((await api('/api/card-pricing',{method:'PUT', token:main.token,body:{priceCdf:0}})).response.status,403);
+    const amount=(await api('/api/card-pricing',{token:cashierToken})).data.priceCdf;
+    assert.equal(amount, Number(process.env.GRADEUP_CARD_PRICE_CDF || 10000));
+    const card={studentId: student.id, amount, currency:'CDF',status:'paid',month:'Carte scolaire',method:'cash'};
+    const charge=(body)=>api('/api/payments',{method:'POST',token:cashierToken,body});
+    assert.equal((await charge(card)).response.status,400);
+    assert.equal((await charge({...card,cardConfirmed:true,amount:amount+1})).response.status,400);
     const issueBeforePayment = await api('/api/users/cards', {
       method: 'POST', token: main.token,
       body: { schoolId: main.school.id, action: 'generate-single', userId: student.id },
@@ -246,16 +253,43 @@ test('Phase 3 privacy code API, caps, reset, rotation, throttling, and revocatio
     assert.equal(issueBeforePayment.response.status, 409, JSON.stringify(issueBeforePayment.data));
     const payment = await api('/api/payments', {
       method: 'POST', token: cashierToken,
-      body: { studentId: student.id, amount: 3500, currency: 'CDF', status: 'paid', month: 'Carte scolaire', method: 'cash' },
+      body: { ...card, cardConfirmed:true },
     });
     assert.equal(payment.response.status, 201, JSON.stringify(payment.data));
     assert.ok(payment.data.payment.receiptNumber);
+    assert.equal((await charge({...card,cardConfirmed:true})).response.status,409);
+    const receiptPath='/api/payments/'+payment.data.payment.id;
+    assert.equal((await api(receiptPath,{method:'PUT',token:cashierToken,body:{amount:1}})).response.status,403);
     const issueAfterPayment = await api('/api/users/cards', {
       method: 'POST', token: main.token,
       body: { schoolId: main.school.id, action: 'generate-single', userId: student.id },
     });
     assert.equal(issueAfterPayment.response.status, 200, JSON.stringify(issueAfterPayment.data));
     assert.ok(issueAfterPayment.data.user.cardId);
+    assert.equal((await api(receiptPath,{method:'DELETE',token:cashierToken})).response.status,409);
+    assert.equal((await charge({...card,cardConfirmed:true})).response.status,409);
+    const remind=()=>api('/api/tuition',{method:'POST',token:cashierToken,body:{action:'remind-parent',studentId:student.id}});
+    assert.equal((await remind()).response.status,409);
+    await db.user.update({where:{id:student.id},data:{parentId:parent.id}});
+    const fee=await api('/api/fees',{method:'POST',token:cashierToken,body:{name:'Minerval',amount:30000,currency:'CDF'}});
+    const schedule='/api/fees/'+fee.data.fee.id+'/installments';
+    const plan={studentId:student.id,amount:12000,label:'Tranche A',currency:'CDF',dueDate:'2030-09-10'};
+    const add=body=>api(schedule,{method:'POST',token:cashierToken,body});
+    assert.equal((await add({...plan,dueDate:'2030-02-30'})).response.status,400);
+    assert.equal((await add({...plan,currency:'USD'})).response.status,400);
+    assert.equal((await add({...plan,label:'Carte scolaire'})).response.status,400);
+    assert.equal((await add({installments:[plan,{...plan,label:'B2',amount:19000}]})).response.status,409);
+    assert.equal((await add(plan)).response.status,201);
+    const list=await api(schedule+'?studentId='+student.id,{token:cashierToken});
+    assert.equal(list.data.installments.length,1);
+    const part={studentId:student.id,installmentId:list.data.installments[0].id,amount:12000,currency:'CDF',status:'paid',method:'cash'};
+    assert.equal((await charge(part)).response.status,201);
+    assert.equal((await charge(part)).response.status,409);
+    const summary=await api('/api/tuition?studentId='+student.id,{token:roleToken(parent)});
+    assert.equal(summary.data.students[0].balances.find(b=>b.currency==='CDF').remaining,18000);
+    assert.equal(summary.data.students[0].receipts.length,2);
+    assert.equal((await remind()).response.status,200);
+    assert.equal(await db.notification.count({where:{schoolId:main.school.id,userId:parent.id,title:{startsWith:'Rappel des frais'}}}),1);
     assert.equal('password' in issueAfterPayment.data.user, false, 'card API must never expose password hashes');
   });
 

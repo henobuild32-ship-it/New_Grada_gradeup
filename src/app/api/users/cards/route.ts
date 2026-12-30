@@ -16,14 +16,14 @@ export async function POST(request:NextRequest){
   ...(action==='generate-class'?{classEnrollments:classId==='UNASSIGNED'?{none:{}}:{some:{classId}}}:{})},
   select:{id:true,cardId:true,cardExpiryDate:true,cardIssuedDate:true,payments:{where:{OR:[cardPayment(schoolId,school.academicYear),{...paidCard(schoolId),cardIssuedDate:{not:null}}]},select:{id:true,cardIssuedDate:true},orderBy:{createdAt:'desc'}}},orderBy:{id:'asc'},take:100});
  if(!page.length)return NextResponse.json({error:'Aucune carte à émettre.'},{status:404});
- const due=page.filter(s=>!validCard(s)||(school.studentCardPriceCdf>0&&!s.payments.some(p=>p.cardIssuedDate===s.cardIssuedDate)));
- const unpaid=due.filter(s=>school.studentCardPriceCdf>0&&!s.payments.some(p=>p.cardIssuedDate===null));
+ const due=page.filter(s=>!validCard(s)||(!s.payments.some(p=>p.cardIssuedDate===s.cardIssuedDate)));
+ const unpaid=due.filter(s=>!s.payments.some(p=>p.cardIssuedDate===null));
  const eligible=due.filter(s=>!unpaid.includes(s));
  if(action==='generate-single'&&!eligible.length)return NextResponse.json({error:unpaid.length?'Paiement requis.':'Carte déjà émise.'},{status:409});
  const cards=await db.$transaction(async tx=>{
    const issued: Array<{id:string;fullName:string;cardId:string|null;cardIssuedDate:string;cardExpiryDate:string}>=[];
    for(const student of eligible){
-     if(school.studentCardPriceCdf>0){
+     {
        const claimed=await tx.payment.updateMany({
          where:{...cardPayment(schoolId,school.academicYear),studentId:student.id,id:student.payments.find(p=>p.cardIssuedDate===null)!.id},
          data:{cardIssuedDate:dates.cardIssuedDate}

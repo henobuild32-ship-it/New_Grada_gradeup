@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -18,6 +18,9 @@ import { useAppStore } from '@/lib/store';
 import { cacheJson, readCachedJson } from '@/lib/offline-sync';
 import { getLocalDB, type PaymentRecord } from '@/lib/offline/db';
 import { enqueueAction, flushOutbox, OUTBOX_EVENTS } from '@/lib/offline/outbox';
+
+import TuitionTracking from './tuition-tracking';
+import {ReceiptButton} from './cashier-receipt';
 
 type Student = {
   id: string;
@@ -78,6 +81,8 @@ export default function CashierCaisse() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  const [revision,setRevision]=useState(0);
+  const details=useRef<HTMLElement>(null);
   const paymentsRequest = useRef<AbortController | null>(null);
 
   const refreshDrafts = useCallback(async () => {
@@ -96,7 +101,7 @@ export default function CashierCaisse() {
   }, [user?.id, user?.schoolId]);
 
   const loadPayments = useCallback(async (studentId: string, signal?: AbortSignal) => {
-    if (!user?.schoolId || !user.id) return;
+    if (!user?.schoolId || !user.id || signal?.aborted) return;
     const url = `/api/payments?studentId=${encodeURIComponent(studentId)}&schoolId=${encodeURIComponent(user.schoolId)}`;
     const key = cacheKey(user.id, user.schoolId, 'payments', studentId);
     setLoadingPayments(true);
@@ -105,7 +110,7 @@ export default function CashierCaisse() {
     if (!navigator.onLine) {
       const cached = await readCachedJson<{ payments?: Payment[] }>(key);
       if (signal?.aborted) return;
-      setPayments(cached?.payments ?? []);
+      if (!signal?.aborted) setPayments(cached?.payments ?? []);
       setError(cached ? '' : 'Cet historique n’a pas encore été chargé sur cet appareil.');
       setLoadingPayments(false);
       return;
@@ -114,6 +119,7 @@ export default function CashierCaisse() {
     try {
       const response = await fetch(url, { credentials: 'include', cache: 'no-store', signal });
       const data = (await response.json().catch(() => ({}))) as { payments?: Payment[] } & ApiError;
+      if (signal?.aborted) return;
       if (!response.ok) {
         setPayments([]);
         setError(data.error || 'Impossible de charger cet historique.');
@@ -125,7 +131,7 @@ export default function CashierCaisse() {
     } catch {
       if (signal?.aborted) return;
       const cached = await readCachedJson<{ payments?: Payment[] }>(key);
-      setPayments(cached?.payments ?? []);
+      if (!signal?.aborted) setPayments(cached?.payments ?? []);
       setError(cached ? '' : 'Impossible de charger les paiements. Réessayez quand le réseau sera disponible.');
     } finally {
       if (!signal?.aborted) setLoadingPayments(false);
@@ -189,14 +195,21 @@ export default function CashierCaisse() {
 
   useEffect(() => {
     void refreshDrafts();
+    const controllerSignal=paymentsRequest.current?.signal;
     const onSynced = (event: Event) => {
       const id = (event as CustomEvent<{ clientMutationId?: string }>).detail?.clientMutationId;
       if (id && typeof indexedDB !== 'undefined') {
         void getLocalDB().payments.get(id).then((record) => {
-          if (record?.localDraft && record.createdByUserId === user?.id) return getLocalDB().payments.delete(id);
+          if (record?.localDraft && record.createdByUserId === user?.id) {
+            if(record.studentId===selected?.id){
+              setRevision(v=>v+1);
+              setMessage('Paiement confirmé. Le reçu est disponible dans l’historique.');
+            }
+            return getLocalDB().payments.delete(id);
+          }
         }).finally(() => {
           void refreshDrafts();
-          if (selected) void loadPayments(selected.id);
+          if (selected && !paymentsRequest.current?.signal.aborted) void loadPayments(selected.id, controllerSignal);
         });
       } else void refreshDrafts();
     };
@@ -204,7 +217,7 @@ export default function CashierCaisse() {
     const onReconnect = () => {
       setOnline(true);
       void refreshDrafts();
-      if (selected) void loadPayments(selected.id);
+      if (selected && !paymentsRequest.current?.signal.aborted) void loadPayments(selected.id, controllerSignal);
     };
     window.addEventListener(OUTBOX_EVENTS.synced, onSynced);
     window.addEventListener(OUTBOX_EVENTS.failed, onQueueChanged);
@@ -222,25 +235,19 @@ export default function CashierCaisse() {
     paymentsRequest.current?.abort();
     const controller = new AbortController();
     paymentsRequest.current = controller;
+    setPayments([]);
+    setAmount('');
+    setMethod('cash');
     setSelected(student);
+    requestAnimationFrame(()=>{if(window.innerWidth<1024)details.current?.scrollIntoView({block:'start'});});
     setMessage('');
     void loadPayments(student.id, controller.signal);
   }
 
   const classInfo = selected?.classEnrollments?.[0]?.class;
   const currency = user?.school?.currency || 'USD';
-  const totals = useMemo(() => {
-    const sums = new Map<string,number>();
-    for(const p of payments) if(p.status==='paid'){
-      const unit=p.currency||currency;
-      sums.set(unit,(sums.get(unit)||0)+Number(p.amount));
-    }
-    return [...sums].map(([unit,amount])=>formatAmount(amount,unit)).join(' · ') || formatAmount(0,currency);
-  },[payments,currency]);
-  const tuition = payments.reduce((sum,p)=>p.status==='paid' && (p.currency||currency)===currency && p.month!=='Carte scolaire' ? sum+Number(p.amount) : sum,0);
-  const remaining = Math.max(0,Number(classInfo?.fees||0)-tuition);
-
   async function savePayment() {
+    const controllerSignal=paymentsRequest.current?.signal;
     const parsedAmount = Number(amount);
     if (!selected || !Number.isFinite(parsedAmount) || parsedAmount <= 0 || saving || !user?.schoolId || !user.id) return;
     setSaving(true);
@@ -297,7 +304,7 @@ export default function CashierCaisse() {
       if (navigator.onLine) {
         void flushOutbox().then(() => {
           void refreshDrafts();
-          if (selected) void loadPayments(selected.id);
+          if (selected && !paymentsRequest.current?.signal.aborted) void loadPayments(selected.id, controllerSignal);
         });
       }
     } catch (saveError) {
@@ -321,14 +328,14 @@ export default function CashierCaisse() {
   }
 
   return (
-    <main className="min-h-full w-full min-w-0 bg-slate-50 p-3 pb-24 sm:p-5 md:p-8">
+    <main className="w-full min-w-0 pb-6 [overflow-wrap:anywhere]">
       <section className="mx-auto w-full max-w-6xl min-w-0 space-y-4 sm:space-y-5">
-        <header className="overflow-hidden rounded-2xl bg-gradient-to-br from-emerald-700 to-teal-800 p-4 text-white shadow-lg sm:rounded-3xl sm:p-7">
+        <header className="rounded-2xl bg-slate-950 p-4 text-white sm:p-5">
           <div className="flex min-w-0 items-start justify-between gap-3">
             <div className="min-w-0">
               <p className="text-xs font-semibold uppercase tracking-[0.14em] text-emerald-100 sm:text-sm">Espace caisse</p>
-              <h1 className="mt-2 text-xl font-bold leading-tight sm:text-3xl">Enregistrer un paiement</h1>
-              <p className="mt-2 max-w-2xl text-sm leading-relaxed text-emerald-50">Recherchez un élève pour consulter son solde, enregistrer un versement et suivre le reçu.</p>
+              <h1 className="mt-2 text-xl font-bold leading-tight sm:text-3xl">Encaissement</h1>
+              <p className="mt-2 max-w-2xl text-sm leading-relaxed text-emerald-50">Sélectionnez un élève pour consulter ses frais.</p>
             </div>
             <div className="grid size-11 shrink-0 place-items-center rounded-xl bg-white/15 sm:size-14 sm:rounded-2xl">
               {online ? <Wifi className="size-5 sm:size-6" aria-hidden /> : <CloudOff className="size-5 sm:size-6" aria-hidden />}
@@ -357,14 +364,14 @@ export default function CashierCaisse() {
             </div>
             <ul className="mt-3 divide-y divide-slate-100">
               {drafts.map((draft) => (
-                <li key={draft.id} className="flex min-w-0 items-center justify-between gap-3 py-3 first:pt-1 last:pb-0">
+                <li key={draft.id} className="flex min-w-0 flex-wrap items-center justify-between gap-3 py-3 first:pt-1 last:pb-0">
                   <div className="min-w-0">
                     <p className="truncate text-sm font-medium text-slate-900">
                       {students.find((student) => student.id === draft.studentId)?.fullName || 'Élève'}
                     </p>
                     <p className="mt-0.5 text-xs text-slate-500">{draft.syncStatus === 'error' ? draft.syncError || 'Échec de synchronisation' : 'En attente de confirmation'}</p>
                   </div>
-                  <div className="flex shrink-0 items-center gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
                     <strong className="text-sm text-slate-900">{formatAmount(draft.amount, draft.currency)}</strong>
                     {draft.syncStatus === 'error' && <button type="button" onClick={() => void retryDraft(draft)} className="inline-flex min-h-10 items-center gap-1 rounded-lg border border-slate-200 px-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"><RotateCcw className="size-3.5" /> Réessayer</button>}
                   </div>
@@ -375,7 +382,7 @@ export default function CashierCaisse() {
         )}
 
         <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] lg:gap-5">
-          <section className="min-w-0 rounded-2xl bg-white p-4 shadow-sm sm:rounded-3xl sm:p-5">
+          <section className="min-w-0 rounded-2xl border bg-white p-3 sm:p-5">
             <label htmlFor="cashier-student-search" className="text-sm font-semibold text-slate-900">Rechercher un élève</label>
             <div className="relative mt-3">
               <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-slate-400" aria-hidden />
@@ -385,10 +392,10 @@ export default function CashierCaisse() {
               <span className="inline-flex min-w-0 items-center gap-2"><Users className="size-4 shrink-0" />{loadingStudents ? 'Recherche…' : `${students.length} élève(s)`}</span>
               {online ? <span>Résultats à jour</span> : <span className="inline-flex items-center gap-1"><CloudOff className="size-3.5" />Enregistrés</span>}
             </div>
-            <div className="mt-3 max-h-[min(52vh,28rem)] overflow-y-auto overscroll-contain rounded-xl border border-slate-100">
+            <div className="mt-3 max-h-56 lg:max-h-[min(60vh,36rem)] overflow-y-auto overscroll-contain rounded-xl border border-slate-100">
               {students.map((student) => (
                 <button key={student.id} type="button" onClick={() => selectStudent(student)} className={`block min-h-14 w-full min-w-0 border-b border-slate-100 p-3 text-left transition last:border-b-0 hover:bg-emerald-50 sm:p-4 ${selected?.id === student.id ? 'bg-emerald-50' : 'bg-white'}`}>
-                  <strong className="block truncate text-sm text-slate-900">{student.fullName}</strong>
+                  <strong className="block text-sm text-slate-900">{student.fullName}</strong>
                   <span className="mt-1 block truncate text-xs text-slate-500">{student.matricule || 'Sans matricule'} · {student.classEnrollments?.[0]?.class.name || 'Classe inconnue'}</span>
                 </button>
               ))}
@@ -396,40 +403,35 @@ export default function CashierCaisse() {
             </div>
           </section>
 
-          <section className="min-w-0 space-y-4">
+          <section ref={details} className="min-w-0 scroll-mt-24 space-y-4">
             {selected ? <>
-              <div className="min-w-0 rounded-2xl bg-white p-4 shadow-sm sm:rounded-3xl sm:p-5">
-                <p className="text-xs font-medium text-slate-500">Élève sélectionné</p>
-                <h2 className="mt-1 break-words text-lg font-bold text-slate-900 sm:text-xl">{selected.fullName}</h2>
-                <p className="truncate text-sm text-slate-500">{classInfo?.name || 'Classe inconnue'}</p>
-                <div className="mt-4 grid grid-cols-2 gap-2 sm:gap-3">
-                  <div className="min-w-0 rounded-xl bg-emerald-50 p-3 sm:rounded-2xl sm:p-4"><p className="text-xs text-emerald-700">Total confirmé</p><strong className="mt-1 block break-words text-base text-emerald-900 sm:text-lg">{totals}</strong></div>
-                  <div className="min-w-0 rounded-xl bg-amber-50 p-3 sm:rounded-2xl sm:p-4"><p className="text-xs text-amber-700">Reste estimé</p><strong className="mt-1 block break-words text-base text-amber-900 sm:text-lg">{formatAmount(remaining, currency)}</strong></div>
-                </div>
-              </div>
-
-              <div className="min-w-0 rounded-2xl bg-white p-4 shadow-sm sm:rounded-3xl sm:p-5">
-                <div className="flex items-center gap-2 font-semibold text-slate-900"><Wallet className="size-5 text-emerald-700" /> Nouveau paiement</div>
+              <button type="button" className="min-h-11 text-sm font-medium underline lg:hidden" onClick={()=>document.getElementById('cashier-student-search')?.focus()}>Changer d’élève</button>
+              {online ? <TuitionTracking key={selected.id} studentId={selected.id} revision={revision}
+                onChanged={()=>void loadPayments(selected.id,paymentsRequest.current?.signal)}/> :
+                <h2 className="font-semibold">{selected.fullName} · {classInfo?.name}</h2>}
+              <div className="min-w-0 rounded-2xl border bg-white p-3 sm:p-5">
+                <div className="flex items-center gap-2 font-semibold text-slate-900"><Wallet className="size-5 text-emerald-700" /> Paiement rapide</div>
                 <label htmlFor="cashier-payment-amount" className="mt-4 block text-sm font-medium text-slate-700">Montant ({currency})</label>
                 <input id="cashier-payment-amount" type="number" min="0.01" step="0.01" inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="0,00" className="mt-1 h-12 w-full min-w-0 rounded-xl border border-slate-200 px-3 text-base text-slate-900 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15" />
                 <label htmlFor="cashier-payment-method" className="mt-3 block text-sm font-medium text-slate-700">Mode de paiement</label>
                 <select id="cashier-payment-method" value={method} onChange={(event) => setMethod(event.target.value)} className="mt-1 h-12 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3 text-base text-slate-900 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/15"><option value="cash">Espèces</option><option value="mobile">Mobile money</option><option value="virement">Virement bancaire</option><option value="cheque">Chèque</option></select>
-                <button type="button" disabled={saving || !Number.isFinite(Number(amount)) || Number(amount) <= 0} onClick={() => void savePayment()} className="mt-4 flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-3 text-center text-sm font-semibold text-white transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50">
+                <button type="button" disabled={saving || !Number.isFinite(Number(amount)) || Number(amount) <= 0} onClick={() => void savePayment()} className="mt-4 flex min-h-12! w-full items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-3 text-center text-sm font-semibold text-white transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50">
                   {saving ? <Loader2 className="size-4 animate-spin" /> : online ? <Wallet className="size-4" /> : <CloudOff className="size-4" />}
                   {saving ? 'Enregistrement…' : online ? 'Enregistrer le paiement' : 'Enregistrer le brouillon'}
                 </button>
               </div>
 
-              <div className="min-w-0 rounded-2xl bg-white p-4 shadow-sm sm:rounded-3xl sm:p-5">
+              <div className="min-w-0 rounded-2xl border bg-white p-3 sm:p-5">
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2 font-semibold text-slate-900"><Receipt className="size-5 text-slate-600" /> Historique récent</div>
                   {loadingPayments && <RefreshCw className="size-4 animate-spin text-slate-400" aria-label="Actualisation de l’historique" />}
                 </div>
                 <div className="mt-2 divide-y divide-slate-100">
                   {payments.slice(0, 8).map((payment) => (
-                    <div key={payment.id} className="flex min-w-0 items-center justify-between gap-3 py-3 text-sm last:pb-0">
+                    <div key={payment.id} className="flex min-w-0 flex-wrap items-center justify-between gap-3 py-3 text-sm last:pb-0">
                       <div className="min-w-0"><span className="block truncate font-medium text-slate-800">{payment.receiptNumber || payment.month || 'Paiement'}</span><span className="mt-0.5 block text-xs text-slate-500">{payment.method} · {paymentStatus(payment.status)}</span></div>
                       <strong className="shrink-0 text-right text-slate-900">{formatAmount(Number(payment.amount), payment.currency || currency)}</strong>
+                      <ReceiptButton payment={payment} student={selected.fullName} group={classInfo?.name||"—"}/>
                     </div>
                   ))}
                   {!loadingPayments && payments.length === 0 && <p className="py-5 text-center text-sm text-slate-500">Aucun paiement enregistré.</p>}

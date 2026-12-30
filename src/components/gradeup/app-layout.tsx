@@ -51,6 +51,7 @@ import CommandPalette from './command-palette';
 import { toast } from 'sonner';
 import { subscribeToNotifications } from '@/services/notifications/notificationListener';
 
+import {showOpenAlert} from '@/services/notifications/pushRegistration';
 import NotificationPermissionBanner from './notification-permission-banner';
 import {
   Bell,
@@ -371,6 +372,7 @@ export default function AppLayout({ children }: AppLayoutProps) {
       role: user.role,
       schoolId: user.schoolId,
       onNotification: (notif) => {
+        void showOpenAlert(user.id,notif.id);
         // Increment unread count
         setUnreadNotificationsCount((prev) => prev + 1);
 
@@ -853,7 +855,7 @@ export default function AppLayout({ children }: AppLayoutProps) {
         </footer>
       </div>
 
-      {!isAiPage && (scrollPosition.canUp || scrollPosition.canDown) && <div className={`fixed right-3 z-30 flex flex-col gap-2 ${isMobile ? 'bottom-[calc(4.75rem+env(safe-area-inset-bottom))]' : 'bottom-6'}`}>
+      {!isAiPage && !(isMobile && ['caisse','admin-payments','admin-tuition'].includes(currentPage)) && (scrollPosition.canUp || scrollPosition.canDown) && <div className={`fixed right-3 z-30 flex flex-col gap-2 ${isMobile ? 'bottom-[calc(4.75rem+env(safe-area-inset-bottom))]' : 'bottom-6'}`}>
         {scrollPosition.canUp && <Button type="button" size="icon" variant="secondary" aria-label="Remonter en haut de la page" title="Haut de page" onClick={() => mainScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' })} className="size-10 rounded-full border bg-card/95 shadow-lg"><ChevronUp className="size-5" /></Button>}
         {scrollPosition.canDown && <Button type="button" size="icon" variant="secondary" aria-label="Descendre en bas de la page" title="Bas de page" onClick={() => { const element = mainScrollRef.current; element?.scrollTo({ top: element.scrollHeight, behavior: 'smooth' }); }} className="size-10 rounded-full border bg-card/95 shadow-lg"><ChevronDown className="size-5" /></Button>}
       </div>}

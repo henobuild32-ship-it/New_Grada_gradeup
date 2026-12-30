@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {randomUUID, randomBytes} from 'node:crypto';
 import {PrismaClient} from '@prisma/client';
 import {signAccessToken} from '../../src/lib/auth/jwt.ts';
-import {validSubscription,validPushEndpoint} from '../../src/services/notifications/pushValidation.ts';
+import {normalizeSubscription,validSubscription,validPushEndpoint} from '../../src/services/notifications/pushValidation.ts';
 
 const local=process.env.GRADEUP_TEST_BASE_URL;
 const db=new PrismaClient();
@@ -15,7 +15,12 @@ function device(){
  }};
 }
 test('Valid push destinations and subscription shape',()=>{
- assert.ok(validSubscription(device()));
+ const sub=device();
+ assert.ok(validSubscription(sub));
+ const padded=Object.fromEntries(Object.entries(sub.keys).map(([name,v])=>[name,Buffer.from(v,'base64url').toString('base64')]));
+ assert.deepEqual(normalizeSubscription({...sub,keys:padded}),sub);
+ assert.equal(normalizeSubscription({...sub,keys:{...padded,auth:'invalid'}}),null);
+ assert.equal(normalizeSubscription({...sub,endpoint:'https://example.test/private'}),null);
  for(const url of ['http://localhost:9000/','https://example.test/push','https://fcm.googleapis.com.example.test/send','https://fcm.googleapis.com:9999/path'])
    assert.equal(validPushEndpoint(url),false);
  assert.equal(validSubscription({...device(),keys:{}}),false);

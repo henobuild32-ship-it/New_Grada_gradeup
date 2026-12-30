@@ -1,3 +1,4 @@
+import {cardPriceCdf} from '@/lib/card-price';
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
@@ -16,14 +17,14 @@ export async function POST(request: NextRequest) {
     const { amount, currency, paymentMethod, mobileMoneyOperator, customer, description, successUrl, cancelUrl } = body;
 
     const parsedAmount = Number(amount);
-    const school = await db.school.findFirst({ where: { id: auth.schoolId, deletedAt: null }, select: { studentCardPriceCdf: true } });
+    const school = await db.school.findFirst({ where: { id: auth.schoolId, deletedAt: null }, select: { id: true } });
     const allowedOrigin = new URL(request.url).origin;
     const validReturnUrls = [successUrl, cancelUrl].every((value) => {
       try { return new URL(value).origin === allowedOrigin; } catch { return false; }
     });
-    if (!school || !Number.isFinite(parsedAmount) || parsedAmount !== school.studentCardPriceCdf || currency !== 'CDF' || !validReturnUrls) {
+    if (!school || !Number.isFinite(parsedAmount) || parsedAmount !== cardPriceCdf() || currency !== 'CDF' || !validReturnUrls) {
       return NextResponse.json(
-        { error: 'Le montant doit correspondre au prix des cartes configuré par la caisse et les URL de retour doivent appartenir à GradeUp.' },
+        { error: 'Le montant doit correspondre au prix des cartes fixé par GradeUp et les URL de retour doivent appartenir à GradeUp.' },
         { status: 400 }
       );
     }
@@ -73,7 +74,7 @@ export async function POST(request: NextRequest) {
         metadata: {
           source: 'gradeup',
           module: 'student-card',
-          price_cdf: String(school.studentCardPriceCdf),
+          price_cdf: String(cardPriceCdf()),
         },
       }),
     });

@@ -71,6 +71,12 @@ export async function PUT(
       return NextResponse.json({ error: 'Accès non autorisé. Action réservée au caissier.' }, { status: 403 });
     }
 
+    if (existing.month === 'Carte scolaire' || parsed.data.month?.trim() === 'Carte scolaire') {
+      return NextResponse.json({error:'Un paiement de carte ne peut pas être modifié ni créé par correction.'},{status:403});
+    }
+    if (await db.installment.count({where:{paymentId:id,schoolId:auth.schoolId,deletedAt:null}})) {
+      return NextResponse.json({error:'Ce reçu est lié à une tranche réglée.'},{status:409});
+    }
     const payment = await db.payment.update({
       where: { id },
       data: {
@@ -124,7 +130,13 @@ export async function DELETE(
       return NextResponse.json({ error: 'Accès non autorisé. Action réservée au caissier.' }, { status: 403 });
     }
 
-    await db.payment.update({ where: { id }, data: { deletedAt: new Date() } });
+    if (existing.month === 'Carte scolaire' && existing.cardIssuedDate) {
+      return NextResponse.json({error:'La carte a déjà été émise avec ce reçu.'},{status:409});
+    }
+    await db.$transaction(async tx => {
+      await tx.installment.updateMany({where:{paymentId:id,schoolId:auth.schoolId},data:{paymentId:null,status:'PENDING',paidAt:null}});
+      await tx.payment.update({ where: { id }, data: { deletedAt: new Date() } });
+    });
     await auditFromRequest(request, {
       schoolId: auth.schoolId,
       userId: auth.userId,

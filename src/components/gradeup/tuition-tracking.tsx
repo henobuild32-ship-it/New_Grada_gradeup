@@ -1,17 +1,12 @@
 'use client';
 
-import { useEffect, useState, useCallback, useMemo } from 'react';
-import { useAppStore } from '@/lib/store';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
-import { Input } from '@/components/ui/input';
-import { ScrollArea } from '@/components/ui/scroll-area';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
-import { Label } from '@/components/ui/label';
-import { useToast } from '@/hooks/use-toast';
-import { BellRing, CheckCircle2, Clock3, DollarSign, FileText, Loader2, RefreshCw, Search, Wallet, XCircle } from 'lucide-react';
+import {useState,useEffect,useRef,useCallback} from 'react';
+import {Button} from '@/components/ui/button';
+import {useAppStore} from '@/lib/store';
+import {Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription} from '@/components/ui/dialog';
+import {RefreshCw,Wallet,CreditCard,ReceiptText,BellRing} from 'lucide-react';
+import {toast} from 'sonner';
+import {methods,money,ReceiptButton,type Receipt} from './cashier-receipt';
 
 interface Balance {
   currency: string;
@@ -22,6 +17,7 @@ interface Balance {
 }
 
 interface InstallmentItem {
+  feeId: string|null;
   id: string;
   label: string;
   amount: number;
@@ -43,7 +39,7 @@ interface StudentTuition {
   balances: Balance[];
   fees: Array<{ feeId: string | null; name: string; amount: number; currency: string; dueDate: string }>;
   installments: InstallmentItem[];
-  lastPayment: { amount: number; currency: string; createdAt: string; receiptNumber: string | null } | null;
+  receipts: Receipt[];
 }
 
 interface FeeItem {
@@ -63,421 +59,275 @@ const statusLabels: Record<StudentTuition['paymentStatus'], string> = {
   paid: 'Soldé', partial: 'Paiement partiel', unpaid: 'À payer', overdue: 'En retard', 'no-fee': 'Aucun frais défini',
 };
 
-function formatAmount(amount: number, currency: string) {
-  return `${Number(amount || 0).toLocaleString('fr-FR')} ${currency}`;
-}
 
-export default function TuitionTracking() {
-  const user = useAppStore((s) => s.user);
-  const schoolId = user?.schoolId;
-  const defaultCurrency = user?.school?.currency || 'USD';
-  const { toast } = useToast();
-  const [students, setStudents] = useState<StudentTuition[]>([]);
-  const [fees, setFees] = useState<FeeItem[]>([]);
-  const [classes, setClasses] = useState<ClassOption[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState('');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
-  const [classFilter, setClassFilter] = useState('all');
-  const [expandedStudentId, setExpandedStudentId] = useState<string | null>(null);
-  const [actionLoading, setActionLoading] = useState<string | null>(null);
-  const [paymentStudent, setPaymentStudent] = useState<StudentTuition | null>(null);
-  const [paymentInstallment, setPaymentInstallment] = useState<InstallmentItem | null>(null);
-  const [paymentAmount, setPaymentAmount] = useState('');
-  const [paymentCurrency, setPaymentCurrency] = useState(defaultCurrency);
-  const [paymentMonth, setPaymentMonth] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState('cash');
-  const [feeDialogOpen, setFeeDialogOpen] = useState(false);
-  const [feeSaving, setFeeSaving] = useState(false);
-  const [feeName, setFeeName] = useState('');
-  const [feeClassId, setFeeClassId] = useState('all');
-  const [feeAmount, setFeeAmount] = useState('');
-  const [feeCurrency, setFeeCurrency] = useState(defaultCurrency);
-  const [feeDueDate, setFeeDueDate] = useState('');
-  const [feeCycle, setFeeCycle] = useState('ANNUAL');
-  const [planStudent, setPlanStudent] = useState<StudentTuition | null>(null);
-  const [planFeeId, setPlanFeeId] = useState('');
-  const [planLabel, setPlanLabel] = useState('');
-  const [planAmount, setPlanAmount] = useState('');
-  const [planDueDate, setPlanDueDate] = useState('');
-  const [cardPriceCdf, setCardPriceCdf] = useState('');
-  const [cardPriceSaving, setCardPriceSaving] = useState(false);
+type Action='deadlines'|'plan'|'fee'|'card'|'pay'|'remind'|'receipts'|'success';
+const headings:Record<Action,string>={
+  deadlines:'Échéances',plan:'Planifier une tranche',fee:'Nouveau barème',card:'Paiement de la carte',
+  pay:'Enregistrer un paiement',remind:'Rappeler le parent',receipts:'Reçus',success:'Paiement confirmé',
+};
+type Props={studentId?:string;onChanged?:()=>void;revision?:number};
+const control='mt-1 h-12 w-full min-w-0 max-w-full rounded-xl border bg-background px-3 text-base';
+const dateLabel=(date:string)=>date?date.slice(0,10).split('-').reverse().join('/'):'Sans date';
 
-  useEffect(() => {
-    if (!schoolId) return;
-    void fetch('/api/card-pricing', { cache: 'no-store' })
-      .then(async (response) => {
-        const data = await response.json();
-        if (response.ok && Number.isFinite(data.priceCdf)) setCardPriceCdf(String(data.priceCdf));
-      })
-      .catch(() => undefined);
-  }, [schoolId]);
+export default function TuitionTracking({studentId,onChanged,revision}:Props) {
+  const school=useAppStore(s=>s.user?.school);
+  const [students,setStudents]=useState<StudentTuition[]>([]);
+  const [fees,setFees]=useState<FeeItem[]>([]);
+  const [classes,setClasses]=useState<ClassOption[]>([]);
+  const [price,setPrice]=useState(0);
+  const [loading,setLoading]=useState(true);
+  const [error,setError]=useState('');
+  const [search,setSearch]=useState('');
+  const [status,setStatus]=useState('');
+  const [group,setGroup]=useState('');
+  const [limit,setLimit]=useState(20);
+  const [action,setAction]=useState<Action|null>(null);
+  const [student,setStudent]=useState<StudentTuition|null>(null);
+  const [tranche,setTranche]=useState<InstallmentItem>();
+  const [feeId,setFeeId]=useState('');
+  const [receipt,setReceipt]=useState<Receipt>();
+  const [busy,setBusy]=useState(false);
+  const [problem,setProblem]=useState('');
+  const request=useRef<AbortController|null>(null);
+  const key=useRef('');
+  const submitting=useRef(false);
+  const defaultCurrency=school?.currency==='CDF'?'CDF':'USD';
 
-  const saveCardPrice = async () => {
-    const amount = Number(cardPriceCdf);
-    if (!Number.isInteger(amount) || amount < 0 || amount > 10_000_000) {
-      toast({ title: 'Prix invalide', description: 'Entrez un montant entier en CDF, de 0 à 10 000 000.', variant: 'destructive' });
-      return;
-    }
-    setCardPriceSaving(true);
-    try {
-      const response = await fetch('/api/card-pricing', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ priceCdf: amount }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Impossible d’enregistrer le prix.');
-      setCardPriceCdf(String(data.priceCdf));
-      toast({ title: 'Prix enregistré', description: `${Number(data.priceCdf).toLocaleString('fr-FR')} CDF par carte.` });
-    } catch (error) {
-      toast({ title: 'Erreur', description: error instanceof Error ? error.message : 'Impossible d’enregistrer le prix.', variant: 'destructive' });
-    } finally {
-      setCardPriceSaving(false);
-    }
-  };
-
-  const fetchData = useCallback(async () => {
-    if (!schoolId) return;
+  const refresh=useCallback(async()=>{
+    request.current?.abort();
+    const controller=new AbortController();
+    request.current=controller;
     setLoading(true);
-    setLoadError('');
-    try {
-      const params = new URLSearchParams({ schoolId });
-      if (statusFilter !== 'all') params.set('status', statusFilter);
-      if (classFilter !== 'all') params.set('classId', classFilter);
-      if (searchQuery.trim()) params.set('search', searchQuery.trim());
-      const res = await fetch(`/api/tuition?${params}`);
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Impossible de charger le suivi des frais.');
-      setStudents(Array.isArray(data.students) ? data.students : []);
-      setFees(Array.isArray(data.fees) ? data.fees : []);
-      setClasses(Array.isArray(data.classes) ? data.classes : []);
-      setCardPriceCdf(String(data.cardPriceCdf ?? 0));
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Impossible de charger le suivi des frais.';
-      setLoadError(message);
-      toast({ title: 'Erreur', description: message, variant: 'destructive' });
-    } finally {
-      setLoading(false);
+    setError('');
+    try{
+      const params=new URLSearchParams();
+      if(studentId)params.set('studentId',studentId);
+      if(search.trim())params.set('search',search.trim());
+      if(status)params.set('status',status);
+      if(group)params.set('classId',group);
+      const res=await fetch('/api/tuition?'+params,{cache:'no-store',signal:controller.signal});
+      const data=await res.json();
+      if(controller.signal.aborted)return;
+      if(!res.ok)throw new Error(data.error||'Suivi indisponible.');
+      setStudents(data.students);
+      setFees(data.fees);
+      setClasses(data.classes);
+      setPrice(data.cardPriceCdf);
+    }catch(e){
+      if(!controller.signal.aborted)setError(e instanceof Error && !(e instanceof TypeError)?e.message:'Connexion nécessaire pour vérifier les soldes.');
+    }finally{if(!controller.signal.aborted)setLoading(false);}
+  },[studentId,search,status,group]);
+
+  useEffect(()=>{
+    const timer=setTimeout(()=>{setLimit(20);void refresh();},search?240:0);
+    return ()=>{clearTimeout(timer);request.current?.abort();};
+  },[refresh,revision,search]);
+
+  const optionsFor=(s:StudentTuition)=>fees.filter(f=>!f.classId||f.classId===s.classId);
+  const unplanned=(s:StudentTuition,f:FeeItem)=>Math.max(0,Number((f.amount-s.installments.filter(t=>t.feeId===f.id).reduce((n,t)=>n+t.amount,0)).toFixed(2)));
+  const available=student?optionsFor(student).filter(f=>unplanned(student,f)>0):[];
+  const selectedFee=available.find(f=>f.id===feeId);
+  const maxAmount=student && selectedFee?unplanned(student,selectedFee):undefined;
+  const balance=student?.balances.find(b=>b.remaining>0);
+  const plansMissing=student&&!optionsFor(student).length;
+
+  function open(next:Action,pupil:StudentTuition|null=null,item?:InstallmentItem){
+    if(submitting.current)return;
+    setProblem('');
+    setStudent(pupil);
+    setTranche(item);
+    setReceipt(undefined);
+    if(pupil && next==='plan'){
+      const options=optionsFor(pupil);
+      if(!options.length)next='fee';
+      setFeeId(options.find(f=>unplanned(pupil,f)>0)?.id||'');
     }
-  }, [schoolId, statusFilter, classFilter, searchQuery, toast]);
+    key.current=crypto.randomUUID();
+    setAction(next);
+  }
 
-  useEffect(() => { void fetchData(); }, [fetchData]);
+  async function save(event:React.FormEvent<HTMLFormElement>){
+    event.preventDefault();
+    if(!action || submitting.current)return;
+    const data=new FormData(event.currentTarget);
+    const value=(name:string)=>String(data.get(name)??'').trim();
+    const card=action==='card';
+    const payment=card||action==='pay';
+    const amount=Number(value('amount'));
+    const currency=value('currency');
+    const dueDate=value('date');
+    const label=value('label');
+    const method=value('method');
+    if(!card && label==='Carte scolaire'){setProblem('Utilisez le bouton Carte pour confirmer le tarif de la carte.');return;}
+    let path:string;
+    let payload:object;
+    if(action==='fee'){
+      path='/api/fees';
+      payload={name:label,amount,currency,dueDate,classId:value('class')||null,cycle:value('cycle'),isAnnual:value('cycle')==='ANNUAL'};
+    }else if(!student)return;
+    else if(action==='plan' && selectedFee){
+      path='/api/fees/'+feeId+'/installments';
+      payload={studentId:student.id,feeId,label,amount,currency:selectedFee.currency,dueDate};
+    }else if(action==='remind'){
+      path='/api/tuition';
+      payload={action:'remind-parent',studentId:student.id};
+    }else if(payment){
+      path='/api/payments';
+      payload={studentId:student.id,status:'paid',method,installmentId:tranche?.id,
+        amount:card?price:tranche?.amount??amount,currency:card?'CDF':tranche?.currency||currency,
+        month:card?'Carte scolaire':label,cardConfirmed:card};
+    }else return;
+    submitting.current=true;
+    setBusy(true);
+    setProblem('');
+    try{
+      const res=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json',...(payment?{'x-idempotency-key':key.current}:{})},body:JSON.stringify(payload)});
+      const result=await res.json();
+      if(!res.ok)throw new Error(result.error||'Opération refusée.');
+      if(payment){
+        setReceipt(result.payment);
+        setAction('success');
+        onChanged?.();
+      }else if(action==='fee' && student){
+        setFeeId(result.fee.id);
+        setAction('plan');
+        toast.success('Barème créé');
+      }else{
+        setAction(null);
+        toast.success(action==='remind'?'Rappel déposé dans les notifications du parent.':action==='plan'?'Échéance planifiée':'Barème créé');
+      }
+      if(action!=='remind')await refresh();
+    }catch(e){
+      setProblem(e instanceof Error && !(e instanceof TypeError)?e.message:'Envoi non confirmé. Vérifiez la connexion, puis réessayez ici.');
+    }finally{setBusy(false);submitting.current=false;}
+  }
 
-  const openPayment = (student: StudentTuition, installment?: InstallmentItem) => {
-    const balance = student.balances.find((item) => item.currency === installment?.currency) ?? student.balances.find((item) => item.remaining > 0);
-    setPaymentStudent(student);
-    setPaymentInstallment(installment ?? null);
-    setPaymentAmount(installment ? String(installment.amount) : balance?.remaining ? String(balance.remaining) : '');
-    setPaymentCurrency(installment?.currency ?? balance?.currency ?? defaultCurrency);
-    setPaymentMonth(installment?.label ?? '');
-    setPaymentMethod('cash');
-  };
-
-  const closePayment = () => {
-    setPaymentStudent(null);
-    setPaymentInstallment(null);
-    setPaymentAmount('');
-    setPaymentMonth('');
-  };
-
-  const submitPayment = async () => {
-    if (!paymentStudent || !Number.isFinite(Number(paymentAmount)) || Number(paymentAmount) <= 0) {
-      toast({ title: 'Montant invalide', description: 'Saisissez un montant supérieur à zéro.', variant: 'destructive' });
-      return;
-    }
-    setActionLoading(paymentStudent.id);
-    try {
-      const res = await fetch('/api/payments', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          studentId: paymentStudent.id,
-          amount: Number(paymentAmount),
-          currency: paymentCurrency,
-          status: 'paid',
-          method: paymentMethod,
-          month: paymentMonth,
-          academicYear: user?.school?.academicYear || '',
-          ...(paymentInstallment ? { installmentId: paymentInstallment.id } : {}),
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Paiement non enregistré.');
-      toast({ title: 'Paiement enregistré', description: `Reçu ${data.payment?.receiptNumber || 'créé'}.` });
-      closePayment();
-      await fetchData();
-    } catch (error) {
-      toast({ title: 'Erreur', description: error instanceof Error ? error.message : 'Paiement non enregistré.', variant: 'destructive' });
-    } finally {
-      setActionLoading(null);
-    }
-  };
-
-  const remindParent = async (student: StudentTuition) => {
-    setActionLoading(student.id);
-    try {
-      const res = await fetch('/api/tuition', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'remind-parent', studentId: student.id }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Rappel non envoyé.');
-      toast({ title: 'Rappel envoyé', description: `Le parent de ${student.fullName} a été notifié.` });
-    } catch (error) {
-      toast({ title: 'Erreur', description: error instanceof Error ? error.message : 'Rappel non envoyé.', variant: 'destructive' });
-    } finally {
-      setActionLoading(null);
-    }
-  };
-
-  const recordCardPayment = async (student: StudentTuition) => {
-    const amount = Number(cardPriceCdf);
-    if (!Number.isInteger(amount) || amount <= 0) {
-      toast({ title: 'Prix non configuré', description: 'Définissez d’abord un prix de carte supérieur à zéro en CDF.', variant: 'destructive' });
-      return;
-    }
-    setActionLoading(student.id);
-    try {
-      const response = await fetch('/api/payments', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ studentId: student.id, amount, currency: 'CDF', status: 'paid', method: 'cash', month: 'Carte scolaire', academicYear: user?.school?.academicYear || '' }),
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || 'Paiement de carte non enregistré.');
-      toast({ title: 'Paiement de carte enregistré', description: `Reçu ${data.payment?.receiptNumber || 'créé'}. L’administration peut maintenant émettre la carte.` });
-      await fetchData();
-    } catch (error) {
-      toast({ title: 'Erreur', description: error instanceof Error ? error.message : 'Paiement de carte non enregistré.', variant: 'destructive' });
-    } finally {
-      setActionLoading(null);
-    }
-  };
-
-  const createFee = async () => {
-    if (!feeName.trim() || !Number.isFinite(Number(feeAmount)) || Number(feeAmount) <= 0) {
-      toast({ title: 'Barème invalide', description: 'Saisissez un libellé et un montant supérieur à zéro.', variant: 'destructive' });
-      return;
-    }
-    setFeeSaving(true);
-    try {
-      const res = await fetch('/api/fees', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: feeName.trim(), amount: Number(feeAmount), currency: feeCurrency, classId: feeClassId === 'all' ? null : feeClassId, dueDate: feeDueDate, cycle: feeCycle, isAnnual: feeCycle === 'ANNUAL' }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Impossible d’enregistrer le barème.');
-      toast({ title: 'Barème créé', description: feeName.trim() });
-      setFeeDialogOpen(false);
-      setFeeName('');
-      setFeeAmount('');
-      setFeeDueDate('');
-      await fetchData();
-    } catch (error) {
-      toast({ title: 'Erreur', description: error instanceof Error ? error.message : 'Impossible d’enregistrer le barème.', variant: 'destructive' });
-    } finally {
-      setFeeSaving(false);
-    }
-  };
-
-  const openPlanInstallment = (student: StudentTuition) => {
-    const applicable = fees.find((fee) => fee.classId === student.classId || fee.classId === null);
-    if (!applicable) return;
-    setPlanStudent(student);
-    setPlanFeeId(applicable.id);
-    setPlanLabel(applicable.name);
-    setPlanAmount(String(applicable.amount));
-    setPlanDueDate(applicable.dueDate || '');
-  };
-
-  const createInstallment = async () => {
-    if (!planStudent || !planFeeId || !planLabel.trim() || !Number.isFinite(Number(planAmount)) || Number(planAmount) <= 0 || !planDueDate) {
-      toast({ title: 'Échéance invalide', description: 'Renseignez le libellé, le montant et la date d’échéance.', variant: 'destructive' });
-      return;
-    }
-    setActionLoading(planStudent.id);
-    try {
-      const selectedFee = fees.find((fee) => fee.id === planFeeId);
-      const res = await fetch(`/api/fees/${planFeeId}/installments`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ studentId: planStudent.id, feeId: planFeeId, label: planLabel.trim(), amount: Number(planAmount), currency: selectedFee?.currency || defaultCurrency, dueDate: planDueDate }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Impossible de créer cette échéance.');
-      toast({ title: 'Échéance planifiée', description: `${planLabel} · ${planStudent.fullName}` });
-      setPlanStudent(null);
-      await fetchData();
-    } catch (error) {
-      toast({ title: 'Erreur', description: error instanceof Error ? error.message : 'Impossible de créer cette échéance.', variant: 'destructive' });
-    } finally {
-      setActionLoading(null);
-    }
-  };
-
-  const counts = useMemo(() => ({
-    paid: students.filter((student) => student.paymentStatus === 'paid').length,
-    unpaid: students.filter((student) => ['unpaid', 'partial'].includes(student.paymentStatus)).length,
-    overdue: students.filter((student) => student.paymentStatus === 'overdue').length,
-  }), [students]);
-
-  const feeRows = useMemo(() => fees.map((fee) => ({ ...fee, className: classes.find((item) => item.id === fee.classId)?.name || (fee.classId ? 'Classe supprimée' : 'Toutes les classes') })), [fees, classes]);
-  const planFeeOptions = planStudent ? fees.filter((fee) => fee.classId === planStudent.classId || fee.classId === null) : [];
-  const selectedPlanFee = fees.find((fee) => fee.id === planFeeId);
-
-  return (
-    <div className="space-y-6 p-4 sm:p-6 pb-24">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Frais scolaires</h1>
-          <p className="text-muted-foreground">Échéances, paiements, soldes par devise et rappels aux parents.</p>
+  const form=action==='fee'||action==='pay'||action==='card'||action==='remind'||(action==='plan'&&!!selectedFee);
+  const fieldAmount=action==='fee'||action==='plan'||(action==='pay'&&!tranche);
+  const button='h-auto min-h-12! min-w-0 whitespace-normal px-2 py-2 text-sm leading-tight';
+  return <div className={studentId?'min-w-0':'mx-auto max-w-6xl space-y-4 pb-6'}>
+    {!studentId && <>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 className="text-xl font-bold sm:text-2xl">Frais scolaires</h1>
+        <Button variant="outline" className={button} disabled={loading} onClick={()=>void refresh()}><RefreshCw/>Actualiser</Button>
+      </div>
+      <div className="grid grid-cols-3 gap-1 rounded-2xl bg-slate-950 p-3 text-white sm:p-5">
+        {['Élèves','Soldés','En retard'].map((title,i)=><div key={title} className="min-w-0 text-center">
+          <p className="text-xs text-slate-300">{title}</p>
+          <strong className="text-xl">{loading?'…':i?students.filter(s=>s.paymentStatus===(i===1?'paid':'overdue')).length:students.length}</strong>
+        </div>)}
+      </div>
+      <section className="rounded-2xl border bg-card p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-sm"><strong>Carte scolaire · {price?money(price,'CDF'):'…'}</strong><p className="text-xs text-muted-foreground">Tarif fixé par GradeUp</p></div>
+          <Button className={button} variant="outline" onClick={()=>open('fee')} disabled={loading||!!error}>Nouveau barème</Button>
         </div>
-        <Button variant="outline" size="sm" onClick={() => void fetchData()} disabled={loading} className="min-h-11">
-          <RefreshCw className={`mr-2 h-4 w-4 ${loading ? 'animate-spin' : ''}`} /> Actualiser
-        </Button>
+        <details className="mt-3 border-t pt-2 text-sm">
+          <summary className="cursor-pointer py-2 font-medium">Barèmes des frais ({fees.length})</summary>
+          {!fees.length && <p>Aucun barème. Les frais de classe s’appliquent par défaut.</p>}
+          {fees.map(f=><div key={f.id} className="flex flex-wrap justify-between gap-2 border-t py-3 [overflow-wrap:anywhere]">
+            <div>{f.name}<p className="text-xs text-muted-foreground">{classes.find(c=>c.id===f.classId)?.name||'Toutes les classes'} · {dateLabel(f.dueDate)} · {({ANNUAL:'Annuel',SEMESTER:'Semestriel',TRIMESTER:'Trimestriel',MONTHLY:'Mensuel'} as Record<string,string>)[f.cycle]||'Général'}</p></div>
+            <strong>{money(f.amount,f.currency)}</strong>
+          </div>)}
+        </details>
+      </section>
+      <div className="grid min-w-0 gap-2 sm:grid-cols-3">
+        <input type="search" aria-label="Rechercher un élève" placeholder="Nom ou matricule" className={control} value={search} onChange={e=>setSearch(e.target.value)}/>
+        <select className={control} aria-label="Classe" value={group} onChange={e=>setGroup(e.target.value)}><option value="">Toutes les classes</option>{classes.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select>
+        <select className={control} aria-label="Statut" value={status} onChange={e=>setStatus(e.target.value)}><option value="">Tous les statuts</option>{Object.entries(statusLabels).map(([id,name])=><option key={id} value={id}>{name}</option>)}</select>
       </div>
+    </>}
+    {error?<div role="alert" className="rounded-xl border p-3 text-sm">{error} <Button variant="link" onClick={()=>void refresh()}>Réessayer</Button></div>:
+    loading&&!students.length?<p role="status">Chargement des frais…</p>:
+    !students.length?<p>Aucun élève trouvé.</p>:
+    <div className={studentId?'':'grid min-w-0 gap-4 lg:grid-cols-2'}>
+      {students.slice(0,limit).map(s=><article key={s.id} className="min-w-0 space-y-3 rounded-2xl border bg-card p-3 text-card-foreground [overflow-wrap:anywhere] sm:p-5">
+        <header className="flex flex-wrap items-start justify-between gap-2">
+          <div><h3 className="font-semibold">{s.fullName}</h3><p className="text-xs text-muted-foreground">{s.className} · {s.matricule||'Sans matricule'}</p></div>
+          <span className={'rounded-full px-2 py-1 text-xs font-medium '+(s.paymentStatus==='paid'?'bg-emerald-100 text-emerald-900':s.paymentStatus==='overdue'?'bg-red-100 text-red-900':'bg-slate-100 text-slate-800')}>{statusLabels[s.paymentStatus]}</span>
+        </header>
+        {s.balances.map(b=><div key={b.currency} className="rounded-xl bg-muted p-3 text-sm">
+          <p className="flex flex-wrap justify-between gap-1">Reste à payer <strong>{money(b.remaining,b.currency)}</strong></p>
+          <div className="my-2 h-1.5 overflow-hidden rounded bg-slate-300"><div className="h-full bg-emerald-600" style={{width:b.coverage+'%'}}/></div>
+          <p className="text-xs text-muted-foreground">Reçu {money(b.paid,b.currency)} sur {money(b.due,b.currency)}</p>
+        </div>)}
+        <div className="grid grid-cols-2 gap-2">
+          <Button className={button+' bg-emerald-700 text-white hover:bg-emerald-800'} onClick={()=>open('pay',s)}><Wallet/>Paiement</Button>
+          <Button className={button} variant="outline" onClick={()=>open('receipts',s)}><ReceiptText/>Reçus ({s.receipts.length})</Button>
+          <Button className={button} variant="outline" onClick={()=>open('deadlines',s)}>Échéances</Button>
+          <Button className={button} variant="outline" onClick={()=>open('plan',s)}>Planifier</Button>
+          <Button className={button+' col-span-2 border-emerald-200 bg-emerald-50 text-emerald-900'} variant="outline" onClick={()=>open(s.cardPaid?'receipts':'card',s)}><CreditCard/>{s.cardPaid?'Carte payée · Voir le reçu':'Carte · '+money(price,'CDF')}</Button>
+          {s.parentId && s.paymentStatus!=='paid' && s.balances.length>0 && <Button className={button+' col-span-2'} variant="outline" onClick={()=>open('remind',s)}><BellRing/>Rappeler le parent</Button>}
+        </div>
+        {!s.parentId && <p className="text-xs text-muted-foreground">Rappel indisponible, aucun parent lié.</p>}
+      </article>)}
+      {students.length>limit && <Button className={button+' col-span-full'} variant="outline" onClick={()=>setLimit(n=>n+20)}>Afficher plus d’élèves</Button>}
+    </div>}
 
-      {loadError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{loadError} <Button variant="link" className="h-auto p-0" onClick={() => void fetchData()}>Réessayer</Button></div>}
-
-      <div className="grid gap-3 sm:grid-cols-3">
-        <Card><CardContent className="flex items-center gap-3 p-4"><UserRoundIcon /><div><p className="text-xs text-muted-foreground">Élèves concernés</p><strong className="text-xl">{students.length}</strong></div></CardContent></Card>
-        <Card><CardContent className="flex items-center gap-3 p-4"><CheckCircle2 className="h-5 w-5 text-emerald-600" /><div><p className="text-xs text-muted-foreground">Soldés</p><strong className="text-xl">{counts.paid}</strong></div></CardContent></Card>
-        <Card><CardContent className="flex items-center gap-3 p-4"><Clock3 className="h-5 w-5 text-amber-600" /><div><p className="text-xs text-muted-foreground">À régler / en retard</p><strong className="text-xl">{counts.unpaid + counts.overdue}</strong></div></CardContent></Card>
-      </div>
-
-      <Card>
-        <CardHeader className="pb-3">
-          <CardTitle className="flex items-center gap-2 text-base"><Wallet className="h-4 w-4" /> Prix des cartes scolaires</CardTitle>
-          <CardDescription>Le prix est fixé en francs congolais et affiché dans le module Cartes. Seul le caissier peut le modifier.</CardDescription>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-3 sm:flex-row sm:items-end">
-          <div className="grid w-full gap-2 sm:max-w-xs">
-            <Label htmlFor="student-card-price">Prix par carte (CDF)</Label>
-            <Input id="student-card-price" type="number" min="0" max="10000000" step="1" inputMode="numeric" value={cardPriceCdf} onChange={(event) => setCardPriceCdf(event.target.value)} />
+    <Dialog open={!!action} onOpenChange={v=>{if(!v&&!submitting.current)setAction(null);}}>
+      {action && <DialogContent className="inset-x-0 bottom-0 top-auto max-h-[94dvh] max-w-full translate-x-0 translate-y-0 overflow-y-auto overscroll-contain rounded-t-3xl rounded-b-none p-4 [overflow-wrap:anywhere] sm:inset-x-auto sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:max-w-md sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-2xl [&>*]:min-w-0">
+        <DialogHeader className="pr-6 text-left">
+          <DialogTitle>{headings[action]}</DialogTitle>
+          <DialogDescription>{student?[student.fullName,student.className,student.matricule].filter(Boolean).join(' · '):'Définissez les frais pour une classe ou toute l’école.'}</DialogDescription>
+        </DialogHeader>
+        <form key={action} onSubmit={save} className="grid min-w-0 gap-3 text-sm [&>*]:min-w-0">
+          {action==='card'&&student&&<div className="rounded-xl bg-emerald-50 p-4 text-emerald-950">
+            <strong className="text-2xl">{money(price,'CDF')}</strong>
+            <p className="mt-2">Confirmez-vous avoir reçu ce montant pour la carte scolaire de <b>{student.fullName}</b> ?</p>
+            <p className="mt-2 text-xs">Tarif fixe GradeUp. Confirmez uniquement après réception des fonds.</p>
+          </div>}
+          {action==='remind'&&student&&<div className="space-y-2">
+            <p>Envoyer au parent de {student.fullName} une notification GradeUp lui demandant de consulter le solde scolaire ?</p>
+            <strong className="block">Reste dû · {student.balances.filter(b=>b.remaining>0).map(b=>money(b.remaining,b.currency)).join(' + ')}</strong>
+          </div>}
+          {action==='deadlines'&&student&&<>
+            {!student.fees.length&&<p>Aucun barème pour cet élève. Créez-en un pour planifier une tranche.</p>}
+            {student.fees.map((f,i)=><div key={i} className="rounded-lg bg-muted p-3"><strong>{f.name} · {money(f.amount,f.currency)}</strong><p>{dateLabel(f.dueDate)}</p></div>)}
+            <h4 className="font-semibold">Tranches prévues</h4>
+            {!student.installments.length&&<p>Aucune tranche pour le moment.</p>}
+            {student.installments.map(t=><div key={t.id} className="flex flex-wrap items-center justify-between gap-2 border-t pt-2">
+              <div><b>{t.label} · {money(t.amount,t.currency)}</b><p>{dateLabel(t.dueDate)} {t.isOverdue?'· En retard':''}</p></div>
+              {t.status==='PAID'?<span className="text-emerald-700">Payée</span>:<Button type="button" className={button} onClick={()=>open('pay',student,t)}>Payer la tranche</Button>}
+            </div>)}
+            <Button type="button" className={button} onClick={()=>open('plan',student)}>Planifier une tranche</Button>
+          </>}
+          {action==='fee'&&<>
+            {plansMissing&&<p className="rounded-xl bg-muted p-3">Pour planifier une tranche, créez d’abord le barème. Il s’appliquera à toute la classe sélectionnée et remplacera ses frais par défaut.</p>}
+            <label>Classe<select className={control} name="class" defaultValue={student?.classId||group}>
+              <option value="">Toutes les classes</option>{classes.filter(c=>!student||c.id===student.classId).map(c=><option key={c.id} value={c.id}>{c.name}</option>)}
+            </select></label>
+            <label>Périodicité<select className={control} name="cycle"><option value="ANNUAL">Annuelle</option><option value="SEMESTER">Semestrielle</option><option value="TRIMESTER">Trimestrielle</option><option value="MONTHLY">Mensuelle</option></select></label>
+          </>}
+          {action==='plan'&&<>
+            {available.length?<label>Barème<select className={control} value={feeId} onChange={e=>setFeeId(e.target.value)} required>
+              {available.map(f=><option key={f.id} value={f.id}>{f.name} · {money(f.amount,f.currency)}</option>)}
+            </select></label>:<p>{loading?'Actualisation…':'Toutes les tranches sont déjà planifiées.'}</p>}
+            {selectedFee&&<p>Reste à planifier · {money(maxAmount!,selectedFee.currency)}</p>}
+          </>}
+          {action==='pay'&&tranche&&<strong>{tranche.label} · {money(tranche.amount,tranche.currency)}</strong>}
+          {fieldAmount&&form&&<>
+            <label>{action==='pay'?'Motif ou période (facultatif)':'Libellé'}<input className={control} name="label" required={action!=='pay'} minLength={action==='pay'?1:2} maxLength={action==='pay'?40:120}/></label>
+            <label>Montant<input key={feeId} className={control} name="amount" type="number" required min="0.01" step="0.01" max={action==='plan'?maxAmount:10000000} inputMode="decimal" placeholder="0,00"/></label>
+            {action!=='plan'&&<label>Devise<select className={control} name="currency" defaultValue={action==='pay'?balance?.currency||defaultCurrency:defaultCurrency}><option value="CDF">Franc congolais (FC)</option><option value="USD">Dollar américain (USD)</option></select></label>}
+            {action!=='pay'&&<label>Date d’échéance<input className={control} name="date" required={action==='plan'} type="date"/></label>}
+          </>}
+          {(action==='card'||action==='pay')&&<label>Mode de paiement<select className={control} name="method">{Object.entries(methods).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></label>}
+          {student&&(action==='receipts'||action==='success')&&<>
+            {action==='success'&&receipt?.month==='Carte scolaire'&&<p>L’administration peut désormais émettre la carte.</p>}
+            {!receipt&&!student.receipts.length&&<p>Aucun paiement confirmé.</p>}
+            {(receipt?[receipt]:student.receipts).map(r=><div key={r.id} className="space-y-2 rounded-xl border p-3">
+              <strong>{r.month||'Frais scolaires'} · {money(r.amount,r.currency||defaultCurrency)}</strong>
+              <p className="text-xs text-muted-foreground">{r.receiptNumber||'Sans numéro de reçu'} · {dateLabel(r.createdAt||'')}</p>
+              <ReceiptButton payment={r} student={student.fullName} group={student.className}/>
+            </div>)}
+          </>}
+          {problem&&<p role="alert" className="text-red-700">{problem}</p>}
+          <div className="grid gap-2">
+            {form&&<Button type="submit" disabled={busy} className={button+' bg-emerald-700 text-white hover:bg-emerald-800'}>{busy?'Enregistrement…':action==='remind'?'Envoyer le rappel':action==='plan'?'Planifier la tranche':action==='fee'?'Créer le barème':action==='card'?'Confirmer la réception de '+money(price,'CDF'):'Confirmer le paiement'}</Button>}
+            <Button type="button" variant="outline" className={button} disabled={busy} onClick={()=>setAction(null)}>{form?'Annuler':'Fermer'}</Button>
           </div>
-          <Button className="min-h-11" onClick={() => void saveCardPrice()} disabled={cardPriceSaving || cardPriceCdf === ''}>
-            {cardPriceSaving ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Enregistrement…</> : 'Enregistrer le prix'}
-          </Button>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader className="pb-3">
-          <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"><div><CardTitle className="flex items-center gap-2 text-base"><FileText className="h-4 w-4" /> Barème des frais</CardTitle><CardDescription className="mt-1">Montants officiels définis par classe et échéance, sans conversion entre devises.</CardDescription></div><Button className="min-h-11" onClick={() => { setFeeCurrency(defaultCurrency); setFeeDialogOpen(true); }}><DollarSign className="mr-2 h-4 w-4" /> Nouveau barème</Button></div>
-        </CardHeader>
-        <CardContent>
-          {feeRows.length === 0 ? <p className="rounded-lg border border-dashed p-4 text-sm text-muted-foreground">Aucun barème de frais n’est configuré. Les frais de classe restent affichés dans le solde des élèves.</p> : (
-            <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
-              {feeRows.map((fee) => <div key={fee.id} className="rounded-lg border p-3">
-                <div className="flex items-start justify-between gap-3"><div><p className="font-medium">{fee.name}</p><p className="text-xs text-muted-foreground">{fee.className} · {fee.cycle || 'Annuel'}</p></div><strong className="shrink-0">{formatAmount(fee.amount, fee.currency)}</strong></div>
-                <p className="mt-2 text-xs text-muted-foreground">Échéance : {fee.dueDate || 'À définir'}{fee.isAnnual ? ' · annuel' : ''}</p>
-              </div>)}
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-            <CardTitle className="text-lg">Suivi des paiements</CardTitle>
-            <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
-              <div className="relative"><Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" /><Input aria-label="Rechercher un élève" placeholder="Nom ou matricule" className="min-h-11 pl-8 sm:w-52" value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} /></div>
-              <Select value={statusFilter} onValueChange={setStatusFilter}><SelectTrigger className="min-h-11 sm:w-44"><SelectValue placeholder="Statut" /></SelectTrigger><SelectContent>
-                <SelectItem value="all">Tous les statuts</SelectItem><SelectItem value="paid">Soldé</SelectItem><SelectItem value="partial">Paiement partiel</SelectItem><SelectItem value="unpaid">À payer</SelectItem><SelectItem value="overdue">En retard</SelectItem><SelectItem value="no-fee">Aucun frais</SelectItem>
-              </SelectContent></Select>
-              <Select value={classFilter} onValueChange={setClassFilter}><SelectTrigger className="min-h-11 sm:w-44"><SelectValue placeholder="Classe" /></SelectTrigger><SelectContent><SelectItem value="all">Toutes les classes</SelectItem>{classes.map((item) => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}</SelectContent></Select>
-            </div>
-          </div>
-        </CardHeader>
-        <CardContent>
-          {loading ? <div className="space-y-3">{Array.from({ length: 4 }).map((_, index) => <div className="h-24 animate-pulse rounded-xl bg-muted" key={index} />)}</div> : students.length === 0 ? <div className="rounded-xl border border-dashed p-10 text-center text-muted-foreground">Aucun élève ne correspond aux filtres.</div> : (
-            <ScrollArea className="max-h-[680px] pr-3"><div className="space-y-3">
-              {students.map((student) => {
-                const statusClass = student.paymentStatus === 'paid' ? 'bg-emerald-100 text-emerald-800' : student.paymentStatus === 'overdue' ? 'bg-red-100 text-red-800' : student.paymentStatus === 'no-fee' ? 'bg-slate-100 text-slate-700' : 'bg-amber-100 text-amber-800';
-                const isBusy = actionLoading === student.id;
-                return <article key={student.id} className="rounded-xl border bg-card p-4">
-                  <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2"><h3 className="font-semibold">{student.fullName}</h3><Badge className={statusClass}>{statusLabels[student.paymentStatus]}</Badge></div>
-                      <p className="mt-1 text-sm text-muted-foreground">{student.className}{student.matricule ? ` · ${student.matricule}` : ''}</p>
-                      <div className="mt-3 flex flex-wrap gap-2">
-                        {student.balances.length ? student.balances.map((balance) => <span key={balance.currency} className="rounded-lg bg-muted px-2.5 py-1.5 text-xs">Payé {formatAmount(balance.paid, balance.currency)} / {formatAmount(balance.due, balance.currency)} · reste {formatAmount(balance.remaining, balance.currency)} ({balance.coverage}%)</span>) : <span className="text-sm text-muted-foreground">Aucun montant de frais disponible.</span>}
-                      </div>
-                      {student.lastPayment && <p className="mt-2 text-xs text-muted-foreground">Dernier reçu : {student.lastPayment.receiptNumber || '—'} · {formatAmount(student.lastPayment.amount, student.lastPayment.currency)} · {new Date(student.lastPayment.createdAt).toLocaleDateString('fr-FR')}</p>}
-                    </div>
-                    <div className="flex flex-wrap gap-2 md:justify-end">
-                      <Button variant="outline" className="min-h-11" onClick={() => setExpandedStudentId((current) => current === student.id ? null : student.id)}>
-                        <FileText className="mr-2 h-4 w-4" /> {expandedStudentId === student.id ? 'Masquer les échéances' : `Échéances (${student.installments.length || student.fees.length})`}
-                      </Button>
-                      <Button className="min-h-11" onClick={() => openPayment(student)} disabled={student.paymentStatus === 'no-fee'}><DollarSign className="mr-2 h-4 w-4" /> Enregistrer un paiement</Button>
-                      {student.cardPaid ? <Badge className="min-h-11 px-3">Carte réglée</Badge> : <Button variant="outline" className="min-h-11" onClick={() => void recordCardPayment(student)} disabled={isBusy || !Number(cardPriceCdf)}><Wallet className="mr-2 h-4 w-4" />Carte · {formatAmount(Number(cardPriceCdf), 'CDF')}</Button>}
-                      <Button variant="outline" className="min-h-11" onClick={() => void remindParent(student)} disabled={!student.parentId || isBusy} title={!student.parentId ? 'Aucun parent lié' : undefined}><BellRing className="mr-2 h-4 w-4" /> Rappeler le parent</Button>
-                      {fees.some((fee) => fee.classId === student.classId || fee.classId === null) && <Button variant="outline" className="min-h-11" onClick={() => openPlanInstallment(student)} disabled={isBusy}><Clock3 className="mr-2 h-4 w-4" /> Planifier une tranche</Button>}
-                    </div>
-                  </div>
-
-                  {expandedStudentId === student.id && <div className="mt-4 border-t pt-3">
-                    {student.installments.length ? <div className="space-y-2">{student.installments.map((installment) => <div key={installment.id} className="flex flex-col gap-2 rounded-lg bg-muted/40 p-3 sm:flex-row sm:items-center sm:justify-between">
-                      <div><p className="font-medium">{installment.label}</p><p className="text-xs text-muted-foreground">Échéance : {installment.dueDate || '—'} · {installment.status === 'PAID' ? 'Réglée' : installment.isOverdue ? 'En retard' : 'À régler'}</p></div>
-                      <div className="flex items-center justify-between gap-3"><strong>{formatAmount(installment.amount, installment.currency)}</strong>{installment.status !== 'PAID' && <Button size="sm" className="min-h-10" onClick={() => openPayment(student, installment)}>Payer cette tranche</Button>}</div>
-                    </div>)}</div> : student.fees.length ? <div className="space-y-2">{student.fees.map((fee, index) => <div key={`${fee.name}-${index}`} className="flex flex-col gap-1 rounded-lg bg-muted/40 p-3 sm:flex-row sm:items-center sm:justify-between"><span>{fee.name} · échéance {fee.dueDate || 'à définir'}</span><strong>{formatAmount(fee.amount, fee.currency)}</strong></div>)}</div> : <p className="text-sm text-muted-foreground">Aucune échéance définie pour cet élève.</p>}
-                  </div>}
-                </article>;
-              })}
-            </div></ScrollArea>
-          )}
-        </CardContent>
-      </Card>
-
-      <Dialog open={feeDialogOpen} onOpenChange={setFeeDialogOpen}>
-        <DialogContent className="sm:max-w-lg">
-          <DialogHeader><DialogTitle>Créer un barème de frais</DialogTitle><DialogDescription>Les montants sont enregistrés dans leur devise d’origine.</DialogDescription></DialogHeader>
-          <div className="grid gap-4 py-2 sm:grid-cols-2">
-            <div className="grid gap-2 sm:col-span-2"><Label htmlFor="fee-name">Libellé *</Label><Input id="fee-name" value={feeName} onChange={(event) => setFeeName(event.target.value)} placeholder="Frais scolaires annuels" /></div>
-            <div className="grid gap-2"><Label htmlFor="fee-amount">Montant *</Label><Input id="fee-amount" type="number" min="0.01" step="0.01" value={feeAmount} onChange={(event) => setFeeAmount(event.target.value)} /></div>
-            <div className="grid gap-2"><Label htmlFor="fee-currency">Devise</Label><Select value={feeCurrency} onValueChange={setFeeCurrency}><SelectTrigger id="fee-currency"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="USD">USD</SelectItem><SelectItem value="CDF">CDF</SelectItem><SelectItem value="EUR">EUR</SelectItem></SelectContent></Select></div>
-            <div className="grid gap-2"><Label htmlFor="fee-class">Classe</Label><Select value={feeClassId} onValueChange={setFeeClassId}><SelectTrigger id="fee-class"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">Toutes les classes</SelectItem>{classes.map((item) => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}</SelectContent></Select></div>
-            <div className="grid gap-2"><Label htmlFor="fee-cycle">Périodicité</Label><Select value={feeCycle} onValueChange={setFeeCycle}><SelectTrigger id="fee-cycle"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="ANNUAL">Annuelle</SelectItem><SelectItem value="SEMESTER">Semestrielle</SelectItem><SelectItem value="TRIMESTER">Trimestrielle</SelectItem><SelectItem value="MONTHLY">Mensuelle</SelectItem></SelectContent></Select></div>
-            <div className="grid gap-2 sm:col-span-2"><Label htmlFor="fee-due">Échéance</Label><Input id="fee-due" type="date" value={feeDueDate} onChange={(event) => setFeeDueDate(event.target.value)} /></div>
-          </div>
-          <DialogFooter><Button variant="outline" onClick={() => setFeeDialogOpen(false)} disabled={feeSaving}>Annuler</Button><Button onClick={() => void createFee()} disabled={feeSaving}>{feeSaving ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Enregistrement…</> : 'Créer le barème'}</Button></DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={Boolean(planStudent)} onOpenChange={(open) => { if (!open) setPlanStudent(null); }}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader><DialogTitle>Planifier une tranche</DialogTitle><DialogDescription>{planStudent?.fullName}{planStudent ? ` · ${planStudent.className}` : ''}</DialogDescription></DialogHeader>
-          <div className="grid gap-4 py-2">
-            <div className="grid gap-2"><Label htmlFor="plan-fee">Barème concerné *</Label><Select value={planFeeId} onValueChange={(value) => { const fee = fees.find((item) => item.id === value); setPlanFeeId(value); if (fee) { setPlanLabel(fee.name); setPlanAmount(String(fee.amount)); setPlanDueDate(fee.dueDate || ''); } }}><SelectTrigger id="plan-fee"><SelectValue placeholder="Choisir le barème" /></SelectTrigger><SelectContent>{planFeeOptions.map((fee) => <SelectItem key={fee.id} value={fee.id}>{fee.name} · {formatAmount(fee.amount, fee.currency)}</SelectItem>)}</SelectContent></Select></div>
-            <div className="grid gap-2"><Label htmlFor="plan-label">Libellé de l’échéance *</Label><Input id="plan-label" value={planLabel} onChange={(event) => setPlanLabel(event.target.value)} placeholder="Tranche 1" /></div>
-            <div className="grid gap-2"><Label htmlFor="plan-amount">Montant ({selectedPlanFee?.currency || defaultCurrency}) *</Label><Input id="plan-amount" type="number" min="0.01" step="0.01" value={planAmount} onChange={(event) => setPlanAmount(event.target.value)} /></div>
-            <div className="grid gap-2"><Label htmlFor="plan-due-date">Date d’échéance *</Label><Input id="plan-due-date" type="date" value={planDueDate} onChange={(event) => setPlanDueDate(event.target.value)} /></div>
-          </div>
-          <DialogFooter><Button variant="outline" onClick={() => setPlanStudent(null)} disabled={Boolean(actionLoading)}>Annuler</Button><Button onClick={() => void createInstallment()} disabled={Boolean(actionLoading) || !planFeeId}>{actionLoading ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Enregistrement…</> : 'Créer l’échéance'}</Button></DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={Boolean(paymentStudent)} onOpenChange={(open) => { if (!open) closePayment(); }}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader><DialogTitle>Enregistrer un règlement</DialogTitle><DialogDescription>{paymentStudent?.fullName}{paymentInstallment ? ` · ${paymentInstallment.label}` : ''}. Le serveur crée le reçu officiel.</DialogDescription></DialogHeader>
-          <div className="grid gap-4 py-2">
-            <div className="grid gap-2"><Label htmlFor="tuition-amount">Montant *</Label><Input id="tuition-amount" type="number" min="0.01" step="0.01" value={paymentAmount} onChange={(event) => setPaymentAmount(event.target.value)} disabled={Boolean(paymentInstallment)} /></div>
-            <div className="grid gap-2"><Label htmlFor="tuition-currency">Devise</Label><Select value={paymentCurrency} onValueChange={setPaymentCurrency} disabled={Boolean(paymentInstallment)}><SelectTrigger id="tuition-currency"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="USD">USD</SelectItem><SelectItem value="CDF">CDF</SelectItem><SelectItem value="EUR">EUR</SelectItem></SelectContent></Select></div>
-            <div className="grid gap-2"><Label htmlFor="tuition-period">Échéance / période</Label><Input id="tuition-period" value={paymentMonth} onChange={(event) => setPaymentMonth(event.target.value)} placeholder="Ex. Tranche 1, Septembre" /></div>
-            <div className="grid gap-2"><Label htmlFor="tuition-method">Mode de paiement</Label><Select value={paymentMethod} onValueChange={setPaymentMethod}><SelectTrigger id="tuition-method"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="cash">Espèces</SelectItem><SelectItem value="mobile">Mobile Money</SelectItem><SelectItem value="virement">Virement</SelectItem><SelectItem value="cheque">Chèque</SelectItem></SelectContent></Select></div>
-          </div>
-          <DialogFooter><Button variant="outline" onClick={closePayment} disabled={Boolean(actionLoading)}>Annuler</Button><Button onClick={() => void submitPayment()} disabled={!paymentAmount || Boolean(actionLoading)}>{actionLoading ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Enregistrement…</> : <><Wallet className="mr-2 h-4 w-4" />Confirmer et créer le reçu</>}</Button></DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </div>
-  );
-}
-
-function UserRoundIcon() {
-  return <XCircle className="h-5 w-5 text-muted-foreground" />;
+        </form>
+      </DialogContent>}
+    </Dialog>
+  </div>;
 }

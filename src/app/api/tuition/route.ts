@@ -1,3 +1,4 @@
+import {cardPriceCdf} from '@/lib/card-price';
 import { validCard } from '@/lib/card-validity';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
@@ -40,7 +41,7 @@ export async function GET(request: NextRequest) {
     const students = await db.user.findMany({
       where: {
         schoolId: auth.schoolId,
-        role: 'STUDENT',
+        role: 'STUDENT', active:true,
         deletedAt: null,
         ...(isParent ? { parentId: auth.userId, active: true } : {}),
         ...(requestedStudentId ? { id: requestedStudentId } : {}),
@@ -91,13 +92,20 @@ export async function GET(request: NextRequest) {
       isParent
         ? Promise.resolve([])
         : db.schoolClass.findMany({ where: { schoolId: auth.schoolId, deletedAt: null }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
-      db.school.findUnique({ where: { id: auth.schoolId }, select: { currency: true, academicYear:true, studentCardPriceCdf: true } }),
+      db.school.findUnique({ where: { id: auth.schoolId }, select: { currency: true, academicYear:true } }),
     ]);
 
+    if (!school) return NextResponse.json({error:'École introuvable.'},{status:404});
+    const byStudent = new Map<string, (typeof installments)[number][]>();
+    for(const row of installments){
+      const rows = byStudent.get(row.studentId) ?? [];
+      rows.push(row);
+      byStudent.set(row.studentId,rows);
+    }
     const today = new Date().toISOString().slice(0, 10);
     const mapped = students.map((student) => {
       const enrollment = student.classEnrollments[0] ?? null;
-      const studentInstallments = installments.filter((item) => item.studentId === student.id);
+      const studentInstallments = byStudent.get(student.id) ?? [];
       const classFees = fees.filter((fee) => fee.classId === enrollment?.classId || fee.classId === null);
       const expectedFees = classFees.length
         ? classFees.map((fee) => ({ feeId: fee.id, name: fee.name, amount: fee.amount, currency: fee.currency, dueDate: fee.dueDate }))
@@ -105,13 +113,10 @@ export async function GET(request: NextRequest) {
           ? [{ feeId: null, name: 'Frais annuels de classe', amount: enrollment.class.fees, currency: school?.currency || 'USD', dueDate: '' }]
           : studentInstallments.map((item) => ({ feeId: item.feeId, name: item.label, amount: item.amount, currency: item.currency, dueDate: item.dueDate }));
 
-      const linkedPaymentIds = new Set(studentInstallments.map((item) => item.paymentId).filter(Boolean));
       const paidByCurrency: Record<string, number> = {};
-      for (const item of studentInstallments) {
-        if (item.status === 'PAID') paidByCurrency[item.currency] = (paidByCurrency[item.currency] ?? 0) + item.amount;
-      }
       for (const payment of student.payments) {
-        if (payment.month !== 'Carte scolaire' && !linkedPaymentIds.has(payment.id)) paidByCurrency[payment.currency] = (paidByCurrency[payment.currency] ?? 0) + payment.amount;
+        if(payment.academicYear && payment.academicYear !== school.academicYear) continue;
+        if (payment.month !== 'Carte scolaire') paidByCurrency[payment.currency] = (paidByCurrency[payment.currency] ?? 0) + payment.amount;
       }
 
       const expectedByCurrency: Record<string, number> = {};
@@ -141,8 +146,9 @@ export async function GET(request: NextRequest) {
         balances,
         fees: expectedFees,
         installments: studentInstallments.map((item) => ({ ...item, isOverdue: isOverdue(item.dueDate, item.status, today) })),
+        receipts: student.payments,
         lastPayment: student.payments[0] ?? null,
-        cardPaid: !school?.studentCardPriceCdf || student.payments.some((payment) => payment.month === 'Carte scolaire' && payment.currency === 'CDF' && (
+        cardPaid: student.payments.some((payment) => payment.month === 'Carte scolaire' && payment.currency === 'CDF' && (
           payment.cardIssuedDate !== null
             ? validCard(student) && payment.cardIssuedDate === student.cardIssuedDate
             : payment.academicYear === school.academicYear ||
@@ -152,7 +158,7 @@ export async function GET(request: NextRequest) {
     });
 
     const result = status ? mapped.filter((student) => student.paymentStatus === status) : mapped;
-    return NextResponse.json({ students: result, fees, classes, cardPriceCdf: school?.studentCardPriceCdf ?? 0, updatedAt: new Date().toISOString() });
+    return NextResponse.json({ students: result, fees, classes, cardPriceCdf: cardPriceCdf(), updatedAt: new Date().toISOString() });
   } catch (error: unknown) {
     if (error instanceof AuthError) return NextResponse.json({ error: error.message }, { status: error.status });
     return NextResponse.json({ error: 'Impossible de charger le suivi des frais.' }, { status: 500 });
@@ -167,14 +173,14 @@ export async function POST(request: NextRequest) {
     const parsed = reminderSchema.safeParse(await request.json());
     if (!parsed.success) return NextResponse.json({ error: 'Demande de rappel invalide.' }, { status: 400 });
     const student = await db.user.findFirst({
-      where: { id: parsed.data.studentId, schoolId: auth.schoolId, role: 'STUDENT', deletedAt: null },
+      where: { id: parsed.data.studentId, schoolId: auth.schoolId, role: 'STUDENT', active:true, deletedAt: null },
       select: { id: true, fullName: true, parentId: true },
     });
     if (!student) return NextResponse.json({ error: 'Élève introuvable.' }, { status: 404 });
-    if (!student.parentId) return NextResponse.json({ error: 'Aucun parent n’est associé à cet élève.' }, { status: 409 });
+    if (!student.parentId || !await db.user.findFirst({where:{id:student.parentId,role:'PARENT',active:true,deletedAt:null,schoolId:auth.schoolId},select:{id:true}})) return NextResponse.json({ error: 'Aucun parent n’est associé à cet élève.' }, { status: 409 });
 
     const { notifyUser } = await import('@/services/notifications/notificationEngine');
-    await notifyUser({
+    const sent = await notifyUser({
       schoolId: auth.schoolId,
       userId: student.parentId,
       senderId: auth.userId,
@@ -184,6 +190,7 @@ export async function POST(request: NextRequest) {
       priority: 'NORMAL',
       metadata: { studentId: student.id, source: 'tuition-reminder' },
     });
+    if(!sent)return NextResponse.json({error:'Les alertes de paiement sont désactivées pour ce parent.'},{status:409});
     await auditFromRequest(request, {
       schoolId: auth.schoolId,
       userId: auth.userId,

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { authenticateRequestActive, AuthError } from '@/lib/auth/authenticate';
-import { validSubscription } from '@/services/notifications/pushValidation';
+import { normalizeSubscription, validPushEndpoint } from '@/services/notifications/pushValidation';
 import { pushConfig, sendDevice } from '@/services/notifications/pushSender';
 import { persistentRateLimit } from '@/lib/api/persistent-rate-limit';
 import { resumePush } from '@/services/notifications/schedule';
@@ -30,8 +30,11 @@ export async function POST(req: NextRequest) {
     const config=pushConfig();
     if (!config) return NextResponse.json({error:'Notifications temporairement indisponibles.'},{status:503});
     if (body.publicKey!==config.publicKey) return NextResponse.json({error:'Rechargez GradeUp pour actualiser votre abonnement.'},{status:409});
-    const sub=body.subscription;
-    if(!validSubscription(sub)) return NextResponse.json({error:'Abonnement non valide.'},{status:400});
+    if(!validPushEndpoint(body.subscription?.endpoint)){
+      return NextResponse.json({error:'Ce navigateur utilise un service de notifications non compatible. Essayez Chrome, Edge ou Firefox.',foreground:true},{status:400});
+    }
+    const sub=normalizeSubscription(body.subscription);
+    if(!sub) return NextResponse.json({error:'Clés d’abonnement invalides. Renouvelez les notifications.',renew:true},{status:400});
     const {endpoint,keys:{auth:key,p256dh}}=sub;
     const old=req.cookies.get(cookie)?.value;
     const userId=auth.userId;
