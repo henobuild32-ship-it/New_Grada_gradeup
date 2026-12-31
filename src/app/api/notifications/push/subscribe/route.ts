@@ -72,14 +72,14 @@ export async function PUT(req: NextRequest) {
     const auth=await authenticateRequestActive(req);
     const id=req.cookies.get(cookie)?.value;
     const device=id && await db.pushSubscription.findFirst({where:{id,userId:auth.userId,authVersion:auth.authVersion??0,deletedAt:null}});
-    if(!device) return NextResponse.json({error:'Activez les notifications sur cet appareil.'},{status:409});
+    if(!device) return NextResponse.json({error:'Activez les notifications sur cet appareil.',renew:true},{status:409});
     const limit=await persistentRateLimit('push-test:'+auth.userId, 4, 60000);
     if(!limit.ok) return NextResponse.json({error:'Patientez une minute avant de refaire un test.'},{status:429});
     const body=await req.json().catch(()=>null);
     const tag=typeof body?.tag==='string' && /^gradeup-test-[0-9a-f-]{36}$/.test(body.tag)?body.tag:'gradeup-test';
     const result=await sendDevice(device,tag,true);
     if(result==='expired') await db.pushSubscription.deleteMany({where:{id:device.id,userId:auth.userId}});
-    if(result==='expired')return NextResponse.json({error:'Abonnement expiré. Réactivez les notifications.'},{status:409});
+    if(result==='expired')return NextResponse.json({error:'Abonnement expiré. Réactivez les notifications.',renew:true,expired:true},{status:409});
     return result==='sent' ? NextResponse.json({success:true}) : NextResponse.json({error:'Envoi du test non confirmé. Vérifiez la réception avant de réessayer.'},{status:503});
   } catch(e) {return failure(e);}
 }

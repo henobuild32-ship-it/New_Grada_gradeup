@@ -90,7 +90,7 @@ export default function NotificationPermissionBanner({inbox=false}:{inbox?:boole
         else await detachDevice();
         setState('ready');setNote('Alertes désactivées sur cet appareil.');
       }else{
-        const result=await testPush();
+        const result=await testPush(id);
         setState('active');
         setNote(result==='received'?'Notification de test reçue sur cet appareil.':'Test envoyé. Vérifiez la réception sur cet appareil.');
       }

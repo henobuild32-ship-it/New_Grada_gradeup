@@ -16,10 +16,16 @@ async function timeout<T>(promise:Promise<T>,ms=10000):Promise<T>{
   } finally {window.clearTimeout(timer);}
 }
 
+class RenewDevice extends Error{
+  expired:boolean;
+  constructor(message:string,expired:boolean){super(message);this.expired=expired;}
+}
+
 async function api(method:string,body?:object) {
   const res=await fetch(path,{method,credentials:'include',cache:'no-store',signal:AbortSignal.timeout(method==='PUT'?16000:10000),
     headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
   const data=await res.json().catch(()=>null);
+  if(method==='PUT' && res.status===409 && data?.renew)throw new RenewDevice(data.error,data.expired===true);
   if(method==='POST' && [400,409].includes(res.status) && data?.renew) return data;
   if(!res.ok || !data || (method!=='GET' && data.success!==true)) throw new Error(data?.error || 'Activation non confirmée par le serveur.');
   return data;
@@ -170,7 +176,7 @@ export async function detachDevice(logout=false) {
 
 // Correlate with this test only. A late HTTP failure does not invalidate an
 // alert that the worker has already displayed on this device.
-export async function testPush():Promise<'received'|'sent'>{
+async function sendTest():Promise<'received'|'sent'>{
   const tag='gradeup-test-'+crypto.randomUUID();
   const worker=navigator.serviceWorker;
   let receive!:()=>void;
@@ -191,5 +197,26 @@ export async function testPush():Promise<'received'|'sent'>{
     throw result.error;
   }finally{
     worker.removeEventListener('message',onMessage);
+  }
+}
+
+export async function testPush(userId?:string):Promise<'received'|'sent'>{
+  const version=generation;
+  try{return await sendTest();}
+  catch(error){
+    if(!(error instanceof RenewDevice)||!userId)throw error;
+    assertCurrent(version);
+    confirmed=undefined;
+    if(error.expired){
+      const registration=await readyWorker();
+      const sub=await timeout(registration.pushManager.getSubscription());
+      assertCurrent(version);
+      if(sub)await timeout(sub.unsubscribe());
+    }
+    assertCurrent(version);
+    const result=await registerPushNotifications(userId,true);
+    assertCurrent(version);
+    if(!result.ok)throw new Error('Abonnement expiré. '+result.message);
+    return sendTest();
   }
 }

@@ -74,4 +74,22 @@ test('Les alertes locales restent disponibles pendant une inscription lente et u
   await assert.rejects(testPush(),/Envoi non confirmé/);
   globalThis.fetch=async()=>Response.json({success:true});
   assert.equal(await testPush(),'sent');
+
+  let tries=0,renewed=0;
+  manager.getSubscription=async()=>sub;
+  globalThis.fetch=async(_path,{method})=>{
+    if(method==='GET')return Response.json({enabled:true,publicKey});
+    if(method==='POST'){renewed++;return Response.json({success:true});}
+    if(++tries===1)return Response.json({renew:true,error:'Appareil à réassocier'},{status:409});
+    return Response.json({success:true});
+  };
+  assert.equal(await testPush('one'),'sent');
+  assert.deepEqual([tries,renewed],[2,1]);
+  // A repeated refusal must not cause unbounded automatic subscriptions.
+  let detached=0;
+  sub.unsubscribe=async()=>{detached++;return true;};
+  globalThis.fetch=async(_path,{method})=>method==='PUT'?
+    Response.json({renew:true,expired:true,error:'Abonnement expiré'},{status:409}):Response.json({success:true});
+  await assert.rejects(testPush('one'),/expiré/);
+  assert.equal(detached,1);
 });
